@@ -1,0 +1,13 @@
+[package]
+name = "eqdraw-term"
+description = "Terminal backend for eqdraw: ANSI, raw mode, input decoding, diffing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

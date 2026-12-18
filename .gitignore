@@ -1,1 +1,16 @@
 /target
+/legacy/target
+/AGENTS.md
+/PROJECT.md
+/tests/
+/screenshot/~/
+*.eqd
+!/examples/heart.eqd
+!/examples/quick-start.eqd
+*.eqd.tmp
+*.[0-9]*.tmp
+/eqdraw-crash.log
+.DS_Store
+Thumbs.db
+*~
+*.swp

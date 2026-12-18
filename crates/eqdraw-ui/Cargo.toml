@@ -1,0 +1,15 @@
+[package]
+name = "eqdraw-ui"
+description = "Catppuccin-themed TUI for eqdraw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+eqdraw-core = { version = "2.0.0", path = "../eqdraw-core" }
+eqdraw-term = { version = "2.0.0", path = "../eqdraw-term" }
+
+[lints]
+workspace = true

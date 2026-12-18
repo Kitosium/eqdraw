@@ -4,4 +4,25 @@ version = 4
 
 [[package]]
 name = "eqdraw"
-version = "1.1.0"
+version = "2.0.0"
+dependencies = [
+ "eqdraw-core",
+ "eqdraw-term",
+ "eqdraw-ui",
+]
+
+[[package]]
+name = "eqdraw-core"
+version = "2.0.0"
+
+[[package]]
+name = "eqdraw-term"
+version = "2.0.0"
+
+[[package]]
+name = "eqdraw-ui"
+version = "2.0.0"
+dependencies = [
+ "eqdraw-core",
+ "eqdraw-term",
+]

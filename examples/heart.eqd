@@ -1,0 +1,6 @@
+eqdraw-doc 1
+title: Bouncing heart
+viewport: -166 166 -60 88
+settings: radians grid=on minor=off axes=on labels=on trace=off theme=mocha color=auto theme_auto=0 line=thin
+expr 1 kind=slider slot=1 visible=1 name=t bounds=-150,150 src=t=-150, [-150; 150]
+expr 2 kind=implicit slot=2 visible=1 color=#f5c2e7 src=5*(x-t)^2 + 5*((0.3*sin(pi*t/15)+1)*(y-15*abs(sin(pi*t/30)))-5)^2 - 6*abs(x-t)*((0.3*sin(pi*t/15)+1)*(y-15*abs(sin(pi*t/30)))-5)= 125
