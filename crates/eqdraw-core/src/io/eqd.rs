@@ -10,30 +10,19 @@ use crate::model::SliderRange;
 use crate::model::document::{
     DocId, Document, Expression, ExpressionKind, MAX_EXPRESSIONS, MAX_SOURCE_LEN, Rgb,
 };
-use crate::model::settings::{AngleMode, ColorDepth, Flavour, LineWidth, Settings};
+use crate::model::settings::{AngleMode, Coordinates, LineWidth, Settings};
 use crate::plot::viewport::Viewport;
 
 use super::atomic::write_atomic;
 
-/// format version written by this build.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// failure while reading or writing a document.
 #[derive(Debug)]
 pub enum EqdError {
-    /// underlying file-system error.
     Io(io::Error),
-    /// the file does not start with the expected magic.
     BadMagic(String),
-    /// the file was written by a newer build.
     UnsupportedVersion(u32),
-    /// a specific line is malformed.
-    Format {
-        /// one-based line number.
-        line: usize,
-        /// human-readable reason.
-        message: String,
-    },
+    Format { line: usize, message: String },
 }
 
 impl fmt::Display for EqdError {
@@ -65,28 +54,25 @@ impl From<io::Error> for EqdError {
     }
 }
 
-/// a parsed document plus non-fatal diagnostics.
 #[derive(Clone, Debug)]
 pub struct Loaded {
-    /// the document, already recompiled.
     pub document: Document,
-    /// ignored keys, clamped values and other recoverable issues.
     pub warnings: Vec<String>,
 }
 
-/// reads and parses a document.
 pub fn load(path: &Path) -> Result<Loaded, EqdError> {
     let text = fs::read_to_string(path)?;
     parse(&text)
 }
 
-/// renders and atomically saves a document.
 pub fn save(document: &Document, path: &Path) -> Result<(), EqdError> {
+    if path.extension().is_none_or(|ext| ext != "eqd") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected an .eqd path").into());
+    }
     write_atomic(path, render(document).as_bytes())?;
     Ok(())
 }
 
-/// renders a document to the `.eqd` text format.
 #[must_use]
 pub fn render(document: &Document) -> String {
     let mut out = String::with_capacity(256 + document.expressions.len() * 64);
@@ -103,17 +89,14 @@ pub fn render(document: &Document) -> String {
     let settings = &document.settings;
     let _ = writeln!(
         out,
-        "settings: {} grid={} minor={} axes={} labels={} trace={} theme={} color={} theme_auto={} line={}",
+        "settings: {} grid={} axes={} labels={} trace={} line={} coordinates={}",
         settings.angle.as_str(),
-        on_off(settings.grid),
-        on_off(settings.minor_grid),
+        settings.grid.as_str(),
         on_off(settings.axes),
         on_off(settings.labels),
         on_off(settings.trace),
-        settings.theme.as_str(),
-        settings.color_depth.as_str(),
-        u8::from(settings.theme_auto),
-        settings.line_width.as_str()
+        settings.line_width.as_str(),
+        settings.coordinates.as_str()
     );
     for expression in &document.expressions {
         render_expression(&mut out, expression);
@@ -121,7 +104,6 @@ pub fn render(document: &Document) -> String {
     out
 }
 
-/// parses the `.eqd` text format.
 pub fn parse(text: &str) -> Result<Loaded, EqdError> {
     let mut lines = text.lines().enumerate();
     let Some((_, header)) = lines.next() else {
@@ -277,20 +259,19 @@ fn parse_settings(raw: &str, settings: &mut Settings, line: usize, warnings: &mu
             continue;
         };
         match key {
-            "grid" => set_bool(value, &mut settings.grid, key, line, warnings),
-            "minor" => set_bool(value, &mut settings.minor_grid, key, line, warnings),
+            "coordinates" => match Coordinates::parse(value) {
+                Some(mode) => settings.coordinates = mode,
+                None => warnings.push(format!("line {line}: unknown coordinates `{value}`")),
+            },
+            "grid" => match crate::model::GridMode::parse(value) {
+                Some(mode) => settings.grid = mode,
+                None => warnings.push(format!("line {line}: invalid grid value `{value}`")),
+            },
+            "minor" => {}
             "axes" => set_bool(value, &mut settings.axes, key, line, warnings),
             "labels" => set_bool(value, &mut settings.labels, key, line, warnings),
             "trace" => set_bool(value, &mut settings.trace, key, line, warnings),
-            "theme_auto" => set_bool(value, &mut settings.theme_auto, key, line, warnings),
-            "theme" => match Flavour::parse(value) {
-                Some(flavour) => settings.theme = flavour,
-                None => warnings.push(format!("line {line}: unknown theme `{value}`")),
-            },
-            "color" => match ColorDepth::parse(value) {
-                Some(depth) => settings.color_depth = depth,
-                None => warnings.push(format!("line {line}: unknown colour depth `{value}`")),
-            },
+            "theme" | "theme_auto" | "color" => {}
             "line" => match LineWidth::parse(value) {
                 Some(width) => settings.line_width = width,
                 None => warnings.push(format!("line {line}: unknown line width `{value}`")),
@@ -580,8 +561,6 @@ pub fn escape(text: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// reverses [`escape`], returning `None` for malformed escapes or invalid
-/// UTF-8.
 #[must_use]
 pub fn unescape(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -617,14 +596,13 @@ mod tests {
     use super::{SCHEMA_VERSION, escape, parse, render, unescape};
     use crate::ast::CmpOp;
     use crate::model::document::{Document, ExpressionKind, Rgb};
-    use crate::model::settings::{ColorDepth, Flavour};
     use crate::plot::viewport::Viewport;
 
     fn sample() -> Document {
         let mut document = Document::new("Trig & more");
         document.viewport = Viewport::new(-8.0, 8.0, -5.0, 5.0).expect("viewport");
-        document.settings.theme = Flavour::Latte;
-        document.settings.color_depth = ColorDepth::Truecolor;
+        document.settings.coordinates = crate::model::Coordinates::Polar;
+        document.settings.grid = crate::model::GridMode::Dot;
         document.add("y=sin(x)").expect("expr");
         document.add("a=1.5").expect("slider");
         document.add("\"a note\"").expect("note");
@@ -805,8 +783,7 @@ mod tests {
         let text = format!("eqdraw-doc {SCHEMA_VERSION}\nexpr 1 kind=explicit src=y=x\n");
         let loaded = parse(&text).expect("parses");
         assert_eq!(loaded.document.title, "Untitled graph");
-        assert_eq!(loaded.document.settings.theme, Flavour::Mocha);
-        assert_eq!(loaded.document.settings.color_depth, ColorDepth::Auto);
+        assert_eq!(loaded.document.settings, super::Settings::default());
         assert!(loaded.document.expressions[0].visible);
     }
 

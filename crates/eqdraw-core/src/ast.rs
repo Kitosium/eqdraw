@@ -1,36 +1,23 @@
-//! flat syntax tree arena
-
 use crate::builtin::BuiltinId;
 use crate::span::Span;
 
-/// index of a node inside [`Ast::nodes`].
 pub type NodeId = u32;
 
-/// sentinel for "this node has no id".
 pub const NO_NODE: NodeId = u32::MAX;
 
-/// slot value meaning "this variable is not bound".
 pub const UNBOUND: u16 = u16::MAX;
 
-/// comparison operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmpOp {
-    /// `=`
     Eq,
-    /// `!=`
     Ne,
-    /// `<`
     Lt,
-    /// `<=`
     Le,
-    /// `>`
     Gt,
-    /// `>=`
     Ge,
 }
 
 impl CmpOp {
-    /// applies the comparison, returning `1.0` or `0.0`.
     #[must_use]
     pub fn apply(self, lhs: f64, rhs: f64) -> f64 {
         let ok = match self {
@@ -45,73 +32,45 @@ impl CmpOp {
     }
 }
 
-/// closed input interval for a single-variable function.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Domain {
-    /// inclusive lower endpoint.
     pub min: f64,
-    /// inclusive upper endpoint.
     pub max: f64,
 }
 
-/// one AST node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
-    /// numeric literal.
     Num(f64),
-    /// variable reference; `slot` is filled in by [`Ast::bind`].
     Var {
-        /// interned symbol id.
         sym: u32,
-        /// frame slot, or [`UNBOUND`].
         slot: u16,
     },
-    /// unary minus.
     Neg(NodeId),
-    /// `+`
     Add(NodeId, NodeId),
-    /// `-`
     Sub(NodeId, NodeId),
-    /// `*`
     Mul(NodeId, NodeId),
-    /// `/`
     Div(NodeId, NodeId),
-    /// `^`
     Pow(NodeId, NodeId),
-    /// builtin call.
     Call {
-        /// which builtin.
         id: BuiltinId,
-        /// argument nodes.
         args: Box<[NodeId]>,
     },
-    /// the body is undefined when the argument is outside the interval.
     Restricted {
-        /// function argument, which may itself be an expression.
         input: NodeId,
-        /// result to evaluate inside the domain.
         body: NodeId,
-        /// inclusive bounds on the argument.
         domain: Domain,
     },
-    /// comparison.
     Cmp(CmpOp, NodeId, NodeId),
-    /// logical and, evaluated as `min(lhs, rhs)`.
     And(NodeId, NodeId),
-    /// logical or, evaluated as `max(lhs, rhs)`.
     Or(NodeId, NodeId),
 }
 
-/// a node plus its source span.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// payload.
     pub kind: ExprKind,
-    /// byte range in the original source.
     pub span: Span,
 }
 
-/// parsed expression arena.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ast {
     nodes: Vec<Node>,
@@ -121,7 +80,6 @@ pub struct Ast {
 }
 
 impl Ast {
-    /// creates an empty arena.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -132,7 +90,6 @@ impl Ast {
         }
     }
 
-    /// adds a node and returns its id.
     pub fn push(&mut self, kind: ExprKind, span: Span, max_nodes: usize) -> Option<NodeId> {
         if self.nodes.len() >= max_nodes {
             return None;
@@ -142,41 +99,34 @@ impl Ast {
         Some(id)
     }
 
-    /// returns a node by id.
     #[must_use]
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(usize::try_from(id).ok()?)
     }
 
-    /// returns a mutable node by id.
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         self.nodes.get_mut(usize::try_from(id).ok()?)
     }
 
-    /// number of allocated nodes.
     #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
-    /// returns `true` when the arena has no nodes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
-    /// root node id.
     #[must_use]
     pub const fn root(&self) -> NodeId {
         self.root
     }
 
-    /// sets the root node.
     pub const fn set_root(&mut self, root: NodeId) {
         self.root = root;
     }
 
-    /// interns a symbol name and records it as a variable reference.
     pub fn intern(&mut self, name: &str) -> u32 {
         if let Some((idx, _)) = self
             .symbols
@@ -196,7 +146,6 @@ impl Ast {
         sym
     }
 
-    /// returns the name of an interned symbol.
     #[must_use]
     pub fn symbol_name(&self, sym: u32) -> Option<&str> {
         self.symbols
@@ -269,7 +218,6 @@ impl Ast {
         Ok(())
     }
 
-    /// assigns frame slots to variables. Unlisted symbols stay [`UNBOUND`].
     pub fn bind(&mut self, slots: &[(u32, u16)]) {
         for node in &mut self.nodes {
             if let ExprKind::Var { sym, slot } = &mut node.kind {

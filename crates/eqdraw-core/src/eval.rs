@@ -2,35 +2,33 @@
 
 use crate::ast::{Ast, ExprKind, NodeId, UNBOUND};
 use crate::builtin;
+use crate::model::AngleMode;
 
-/// variable storage for one expression.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     slots: Box<[f64]>,
+    pub angle: AngleMode,
 }
 
 impl Frame {
-    /// creates a frame with `slots` unset (NaN) slots.
     #[must_use]
     pub fn new(slots: usize) -> Self {
         Self {
             slots: vec![f64::NAN; slots].into_boxed_slice(),
+            angle: AngleMode::Radians,
         }
     }
 
-    /// number of slots.
     #[must_use]
     pub fn len(&self) -> usize {
         self.slots.len()
     }
 
-    /// returns `true` when the frame has no slots.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
 
-    /// writes a slot. Out-of-range writes are ignored.
     pub fn set(&mut self, slot: u16, value: f64) {
         if let Some(cell) = self.slots.get_mut(usize::from(slot)) {
             *cell = value;
@@ -49,19 +47,29 @@ impl Frame {
             .unwrap_or(f64::NAN)
     }
 
-    /// clears every slot to NaN.
     pub fn clear(&mut self) {
         self.slots.fill(f64::NAN);
     }
+
+    pub(crate) fn call(&self, f: &builtin::Builtin, args: &mut [f64]) -> f64 {
+        if self.angle == AngleMode::Degrees {
+            match f.name {
+                "sin" | "cos" | "tan" | "cot" | "sec" | "csc" => args[0] = args[0].to_radians(),
+                "asin" | "acos" | "atan" | "acot" | "asec" | "acsc" => {
+                    return (f.func)(args).to_degrees();
+                }
+                _ => {}
+            }
+        }
+        (f.func)(args)
+    }
 }
 
-/// evaluates the root node.
 #[must_use]
 pub fn eval(ast: &Ast, frame: &Frame) -> f64 {
     eval_node(ast, ast.root(), frame)
 }
 
-/// binds `slots` into a copy of the AST and evaluates it.
 #[must_use]
 pub fn eval_with(mut ast: Ast, slots: &[(u32, u16)], frame: &Frame) -> f64 {
     ast.bind(slots);
@@ -104,7 +112,7 @@ pub(crate) fn eval_node(ast: &Ast, id: NodeId, frame: &Frame) -> f64 {
             for (slot, arg) in buffer.iter_mut().zip(args.iter()) {
                 *slot = eval_node(ast, *arg, frame);
             }
-            builtin::get(*id).map_or(f64::NAN, |f| (f.func)(&buffer[..args.len()]))
+            builtin::get(*id).map_or(f64::NAN, |f| frame.call(f, &mut buffer[..args.len()]))
         }
         ExprKind::Restricted {
             input,
@@ -146,6 +154,19 @@ mod tests {
         let mut frame = Frame::new(1);
         frame.set(0, x);
         eval_with(ast, &[(0, 0)], &frame)
+    }
+
+    #[test]
+    fn degrees_convert_only_circular_functions() {
+        let mut frame = Frame::new(0);
+        frame.angle = crate::model::AngleMode::Degrees;
+        for (src, expected) in [
+            ("sin(30)", 0.5),
+            ("acos(0)", 90.0),
+            ("sinh(1)", 1_f64.sinh()),
+        ] {
+            assert!((eval(&parse(src).unwrap().ast, &frame) - expected).abs() < 1e-10);
+        }
     }
 
     #[test]

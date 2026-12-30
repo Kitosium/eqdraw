@@ -69,7 +69,8 @@ fn custom_extensions_load_eqdraw_documents_and_report_malformed_files() {
     failure(&[path], 1, "my graph.plot");
     let mut document = eqdraw_core::model::Document::default();
     document.add("a=0, [0; 2*pi]");
-    eqdraw_core::io::save(&document, &file).expect("save");
+    assert!(eqdraw_core::io::save(&document, &file).is_err());
+    std::fs::write(&file, eqdraw_core::io::render(&document)).expect("legacy file");
     failure(&[path], 3, "interactive terminal");
     std::fs::create_dir(dir.join("directory.eqd")).expect("directory");
     failure(

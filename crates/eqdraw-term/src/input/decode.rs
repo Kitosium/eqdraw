@@ -135,7 +135,6 @@ impl Params {
     }
 }
 
-/// decodes terminal input bytes into [`Event`]s.
 #[derive(Clone, Debug, Default)]
 pub struct Decoder {
     state: State,
@@ -148,13 +147,11 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// creates a decoder in the ground state.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// decodes a chunk of bytes and returns every completed event.
     #[must_use]
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
         let mut out = Vec::new();
@@ -162,18 +159,12 @@ impl Decoder {
         out
     }
 
-    /// decodes a chunk, appending to a caller-owned buffer.
     pub fn feed_into(&mut self, bytes: &[u8], out: &mut Vec<Event>) {
         for &byte in bytes {
             self.byte(byte, out);
         }
     }
 
-    /// ends a pending sequence after the input timeout.
-    ///
-    /// a pending `ESC` becomes an Escape key press; a half-received CSI, SS3
-    /// or OSC sequence is discarded. A paste in progress is kept, because the
-    /// payload may still be arriving.
     pub fn flush(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
         self.flush_into(&mut out);
@@ -197,13 +188,11 @@ impl Decoder {
         }
     }
 
-    /// returns `true` while a bracketed paste is being accumulated.
     #[must_use]
     pub fn is_pasting(&self) -> bool {
         self.state == State::Paste
     }
 
-    /// returns `true` when a partially received sequence is buffered.
     #[must_use]
     pub fn is_pending(&self) -> bool {
         !matches!(self.state, State::Ground)

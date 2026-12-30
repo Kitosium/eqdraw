@@ -27,6 +27,7 @@ pub(crate) struct Args {
     pub(crate) ymin: Option<f64>,
     pub(crate) ymax: Option<f64>,
     pub(crate) theme: Option<ThemeChoice>,
+    pub(crate) coordinates: Option<eqdraw_core::model::Coordinates>,
     pub(crate) color: Option<ColorDepth>,
     pub(crate) ascii: bool,
     pub(crate) no_color: bool,
@@ -75,7 +76,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Args, CliError> {
             "--ascii" => args.ascii = true,
             "--no-color" | "--no-colour" => args.no_color = true,
             "--xmin" | "--xmax" | "--ymin" | "--ymax" | "--theme" | "--color" | "--colour"
-            | "--width-mode" => {
+            | "--width-mode" | "--coordinates" => {
                 index += 1;
                 let Some(value) = arguments.get(index) else {
                     return Err(CliError::new(format!(
@@ -116,6 +117,12 @@ fn apply_value(args: &mut Args, name: &str, value: &str) -> Result<(), CliError>
         "--xmax" => args.xmax = Some(number(name, value)?),
         "--ymin" => args.ymin = Some(number(name, value)?),
         "--ymax" => args.ymax = Some(number(name, value)?),
+        "--coordinates" => {
+            args.coordinates = Some(
+                eqdraw_core::model::Coordinates::parse(value)
+                    .ok_or_else(|| CliError::new("expected cartesian or polar"))?,
+            );
+        }
         "--theme" => {
             args.theme = Some(ThemeChoice::parse(value).ok_or_else(|| {
                 CliError::new(format!(
@@ -196,12 +203,13 @@ eqdraw — plot equations in your terminal
 
 USAGE
   eqdraw                        interactive TUI
-  eqdraw NAME.EXT               open or create an eqdraw document
+  eqdraw NAME.eqd               open or create an eqdraw document
   eqdraw \"y=sin(x)\"             start with an expression
 
 OPTIONS
       --xmin/--xmax <N>         x window
       --ymin/--ymax <N>         y window
+      --coordinates <MODE>    cartesian or polar
       --theme <NAME>            mocha, macchiato, frappe, latte or auto
       --color <DEPTH>           auto, truecolor, 256, 16 or mono
       --no-color                disable colour
@@ -216,7 +224,7 @@ FORMAT
   y = ax+2                      use a slider (ax means a*x)
   g(x) = 2x*ln(x)               plot a function and call it with y=g(2)
   x^2 + y^2 = 1                 implicit circle
-  // Note                       a comment, not evaluated
+  // note                       a comment, not evaluated
   A(-3; 2)                      a named point
   AB=(A, B)                     segment between named points
   AB=[(-3; 2), (3; -2)]         segment between coordinates
@@ -229,7 +237,10 @@ KEYS
   c / C            next / previous curve colour in the list
   space            play slider or toggle curve in the list
   ctrl+z / ctrl+y  undo / redo
+  f3 / ctrl+p      settings
   ctrl+s / f2      save / save as
+  ctrl+b / ctrl+f  previous / next tab
+  page up / down   zoom in / out
   ctrl+q           quit
 ";
 

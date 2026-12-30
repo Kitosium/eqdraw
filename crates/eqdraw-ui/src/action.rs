@@ -1,85 +1,50 @@
-//! keyboard and mouse actions
-
 use eqdraw_term::input::{Event, Key, KeyCode, Mods, MouseKind};
 
-/// one user intention.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// nothing to do.
     None,
-    /// leave the application.
     Quit,
-    /// close the overlay, cancel an edit, or leave the editor.
     Cancel,
-    /// insert one character into the editor.
     Insert(char),
-    /// insert pasted text literally.
     Paste(String),
-    /// delete the character before the caret.
     Backspace,
-    /// delete the character after the caret.
     Delete,
-    /// move the caret one character left.
     Left,
-    /// move the caret one character right.
     Right,
-    /// move the caret to the start.
     Home,
-    /// move the caret to the end.
     End,
-    /// commit the editor, or start editing the selected card.
     Submit,
-    /// move focus forward.
     NextField,
-    /// move focus backward.
     PreviousField,
-    /// select the previous expression.
     SelectPrevious,
-    /// select the next expression.
     SelectNext,
-    /// show or hide the selected curve.
     ToggleVisible,
-    /// zoom in around the view centre.
     ZoomIn,
-    /// zoom out around the view centre.
     ZoomOut,
-    /// pan the viewport left.
     PanLeft,
-    /// pan the viewport right.
     PanRight,
-    /// pan the viewport up.
     PanUp,
-    /// pan the viewport down.
     PanDown,
-    /// restore the default viewport.
     ResetView,
-    /// toggle the help overlay.
     Help,
-    /// undo the last document change.
+    Settings,
     Undo,
-    /// redo the last undone change.
     Redo,
-    /// copy the selected expression.
     Copy,
-    /// copy and delete the selected expression.
     Cut,
-    /// paste the internal clipboard.
     PasteClipboard,
-    /// write the document to disk.
     Save,
-    /// choose a new save path
     SaveAs,
-    /// start a blank expression.
     NewExpression,
-    /// delete the selected expression.
+    NewFileTab,
+    CloseFileTab,
+    PreviousFileTab,
+    NextFileTab,
     DeleteExpression,
-    /// toggle the major grid.
     ToggleGrid,
-    /// cycle through the Catppuccin flavours.
     CycleTheme,
 }
 
-/// maps one decoded event onto an action.
 #[must_use]
 pub fn map(event: &Event) -> Action {
     match event {
@@ -100,6 +65,7 @@ fn map_key(key: Key) -> Action {
     if ctrl {
         if let KeyCode::Char(ch) = key.code {
             return match ch.to_ascii_lowercase() {
+                ',' | 'p' => Action::Settings,
                 'q' => Action::Quit,
                 'c' => Action::Copy,
                 'x' => Action::Cut,
@@ -108,6 +74,10 @@ fn map_key(key: Key) -> Action {
                 'y' => Action::Redo,
                 's' => Action::Save,
                 'n' => Action::NewExpression,
+                't' => Action::NewFileTab,
+                'w' => Action::CloseFileTab,
+                'b' => Action::PreviousFileTab,
+                'f' => Action::NextFileTab,
                 '+' | '=' => Action::ZoomIn,
                 '-' => Action::ZoomOut,
                 '0' => Action::ResetView,
@@ -142,6 +112,7 @@ fn map_key(key: Key) -> Action {
         KeyCode::PageDown => Action::ZoomOut,
         KeyCode::Function(1) => Action::Help,
         KeyCode::Function(2) => Action::SaveAs,
+        KeyCode::Function(3) => Action::Settings,
         _ => Action::None,
     }
 }
@@ -228,9 +199,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_shortcuts_open_the_menu() {
+        assert_eq!(key(KeyCode::Function(3)), Action::Settings);
+        assert_eq!(modified(KeyCode::Char('p'), Mods::CTRL), Action::Settings);
+        assert_eq!(modified(KeyCode::Char(','), Mods::CTRL), Action::Settings);
+    }
+
+    #[test]
+    fn document_tab_shortcuts_decode_separately_from_page_zoom() {
+        let mut decoder = eqdraw_term::Decoder::new();
+        let actions: Vec<_> = decoder
+            .feed(b"\x02\x06\x1b[5~\x1b[6~")
+            .iter()
+            .map(map)
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                Action::PreviousFileTab,
+                Action::NextFileTab,
+                Action::ZoomIn,
+                Action::ZoomOut
+            ]
+        );
+        for code in [KeyCode::PageUp, KeyCode::PageDown] {
+            assert_eq!(modified(code, Mods::CTRL), Action::None);
+        }
+    }
+
+    #[test]
     fn unbound_keys_are_inert() {
         assert_eq!(key(KeyCode::Insert), Action::None);
-        assert_eq!(modified(KeyCode::Char('p'), Mods::CTRL), Action::None);
+        assert_eq!(modified(KeyCode::Char('g'), Mods::CTRL), Action::None);
         assert_eq!(key(KeyCode::Function(9)), Action::None);
     }
 }

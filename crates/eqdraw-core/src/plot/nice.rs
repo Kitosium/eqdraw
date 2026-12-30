@@ -1,10 +1,5 @@
-//! tick spacing and tick label formatting
-
-/// maximum number of ticks produced for one axis.
 pub const MAX_TICKS: usize = 4096;
 
-/// choose a 1-2-5 step for `span` with `min_gap` cells between labels
-/// return `None` for an empty or degenerate axis
 #[must_use]
 pub fn nice_step(span: f64, cells: u32, min_gap: f64) -> Option<f64> {
     if !(span.is_finite() && span > 0.0) || cells == 0 {
@@ -33,7 +28,6 @@ pub fn nice_step(span: f64, cells: u32, min_gap: f64) -> Option<f64> {
     Some(10.0 * magnitude)
 }
 
-/// iterator over the multiples of `step` inside `[min, max]`.
 #[derive(Clone, Debug)]
 pub struct Ticks {
     step: f64,
@@ -59,7 +53,6 @@ impl Iterator for Ticks {
     }
 }
 
-/// returns every multiple of `step` in `[min, max]`, zero included.
 #[must_use]
 pub fn ticks(min: f64, max: f64, step: f64) -> Ticks {
     if !(step.is_finite() && step > 0.0) || !(min.is_finite() && max.is_finite()) || min > max {
@@ -79,7 +72,6 @@ pub fn ticks(min: f64, max: f64, step: f64) -> Ticks {
     }
 }
 
-/// formats a tick value for an axis label.
 #[must_use]
 pub fn format_tick(value: f64) -> String {
     if !value.is_finite() {

@@ -1,24 +1,16 @@
-//! builtin function registry
-
 use core::f64::consts::{E, PI, TAU};
 
-/// index into [`BUILTINS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BuiltinId(pub u8);
 
-/// a builtin entry.
 #[derive(Clone, Copy, Debug)]
 pub struct Builtin {
-    /// name as typed by the user.
     pub name: &'static str,
-    /// exact argument count.
     pub arity: u8,
-    /// implementation.
     pub func: fn(&[f64]) -> f64,
 }
 
-/// the registry. Order is stable and is part of the on-disk format only
-/// through names, never through ids.
+/// registry order is stable; files store names, not ids.
 pub static BUILTINS: &[Builtin] = &[
     Builtin {
         name: "sqrt",
@@ -277,7 +269,6 @@ pub static BUILTINS: &[Builtin] = &[
     },
 ];
 
-/// looks a builtin up by name.
 #[must_use]
 pub fn lookup(name: &str) -> Option<(BuiltinId, u8)> {
     BUILTINS
@@ -287,13 +278,11 @@ pub fn lookup(name: &str) -> Option<(BuiltinId, u8)> {
         .and_then(|(i, b)| u8::try_from(i).ok().map(|id| (BuiltinId(id), b.arity)))
 }
 
-/// returns the entry for an id.
 #[must_use]
 pub fn get(id: BuiltinId) -> Option<&'static Builtin> {
     BUILTINS.get(usize::from(id.0))
 }
 
-/// real `n`-th root, defined for odd roots of negative numbers.
 #[must_use]
 pub fn root(x: f64, n: f64) -> f64 {
     if x < 0.0 {

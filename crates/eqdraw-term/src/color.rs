@@ -1,26 +1,18 @@
-//! colours, palette quantisation and colour-depth degradation
-
 use core::fmt;
 
-/// an sRGB colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rgb {
-    /// red channel.
     pub r: u8,
-    /// green channel.
     pub g: u8,
-    /// blue channel.
     pub b: u8,
 }
 
 impl Rgb {
-    /// creates a colour.
     #[must_use]
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b }
     }
 
-    /// parses `#rrggbb` or `rrggbb`.
     #[must_use]
     pub fn parse_hex(text: &str) -> Option<Self> {
         let hex = text.strip_prefix('#').unwrap_or(text);
@@ -34,7 +26,6 @@ impl Rgb {
         })
     }
 
-    /// returns the nearest xterm-256 palette index.
     #[must_use]
     pub fn to_ansi256(self) -> u8 {
         let mut best = 0_u8;
@@ -53,7 +44,6 @@ impl Rgb {
         best
     }
 
-    /// returns the nearest of the 16 base ANSI colours.
     #[must_use]
     pub fn to_ansi16(self) -> u8 {
         let mut best = 0_u8;
@@ -83,7 +73,6 @@ impl fmt::Display for Rgb {
     }
 }
 
-/// returns the standard xterm palette colour for an index.
 #[must_use]
 pub fn xterm_palette(index: u8) -> Rgb {
     const BASE: [Rgb; 16] = [
@@ -119,22 +108,16 @@ pub fn xterm_palette(index: u8) -> Rgb {
     Rgb::new(level, level, level)
 }
 
-/// a terminal colour at some colour depth.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Color {
-    /// the terminal's default foreground or background.
     #[default]
     Default,
-    /// 24-bit colour.
     Rgb(Rgb),
-    /// xterm-256 palette index.
     Ansi256(u8),
-    /// base ANSI colour index (`0..=15`).
     Ansi16(u8),
 }
 
 impl Color {
-    /// degrades a colour to the best representation at `depth`.
     #[must_use]
     pub fn degrade(self, depth: ColorDepth) -> Self {
         if depth == ColorDepth::Mono {
@@ -158,17 +141,12 @@ impl Color {
     }
 }
 
-/// colour capability used by the renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ColorDepth {
-    /// attributes only; no SGR colour.
     #[default]
     Mono,
-    /// the 16 base SGR colours.
     Ansi16,
-    /// xterm-256.
     Ansi256,
-    /// 24-bit SGR.
     Truecolor,
 }
 

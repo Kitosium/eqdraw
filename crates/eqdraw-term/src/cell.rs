@@ -1,56 +1,40 @@
-//! cells, styles and the in-memory surface
-
 use crate::color::Color;
 use crate::width::{CONTINUATION, WidthMode, char_width};
 
-/// upper bound on cells in one surface.
 pub const MAX_CELLS: usize = 1024 * 1024;
 
-/// text attributes, stored as a bit set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Attrs(u16);
 
 impl Attrs {
-    /// no attributes.
     pub const NONE: Self = Self(0);
-    /// bold / increased intensity.
     pub const BOLD: Self = Self(1 << 0);
-    /// dim / decreased intensity.
     pub const DIM: Self = Self(1 << 1);
-    /// italic.
     pub const ITALIC: Self = Self(1 << 2);
-    /// underline.
     pub const UNDERLINE: Self = Self(1 << 3);
-    /// reverse video.
     pub const REVERSE: Self = Self(1 << 4);
-    /// strikethrough.
     pub const STRIKE: Self = Self(1 << 5);
 
-    /// returns the raw bits.
     #[must_use]
     pub const fn bits(self) -> u16 {
         self.0
     }
 
-    /// rebuilds attributes from raw bits.
     #[must_use]
     pub const fn from_bits(bits: u16) -> Self {
         Self(bits)
     }
 
-    /// returns `true` when every bit of `other` is set.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
-    /// returns the union of two attribute sets.
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
-    /// returns `true` when no bits are set.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -65,25 +49,19 @@ impl core::ops::BitOr for Attrs {
     }
 }
 
-/// foreground, background and attributes for one cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style {
-    /// foreground colour.
     pub fg: Color,
-    /// background colour.
     pub bg: Color,
-    /// text attributes.
     pub attrs: Attrs,
 }
 
 impl Style {
-    /// creates a style.
     #[must_use]
     pub const fn new(fg: Color, bg: Color, attrs: Attrs) -> Self {
         Self { fg, bg, attrs }
     }
 
-    /// a style with colours only.
     #[must_use]
     pub const fn colours(fg: Color, bg: Color) -> Self {
         Self {
@@ -93,7 +71,6 @@ impl Style {
         }
     }
 
-    /// adds attributes.
     #[must_use]
     pub const fn with_attrs(self, attrs: Attrs) -> Self {
         Self {
@@ -103,17 +80,11 @@ impl Style {
     }
 }
 
-/// one terminal cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
-    /// a printable character of width one, or [`CONTINUATION`] for the second
-    /// half of a wide character.
     pub ch: char,
-    /// foreground colour.
     pub fg: Color,
-    /// background colour.
     pub bg: Color,
-    /// text attributes.
     pub attrs: Attrs,
 }
 
@@ -124,7 +95,6 @@ impl Default for Cell {
 }
 
 impl Cell {
-    /// a space with default colours.
     #[must_use]
     pub const fn blank() -> Self {
         Self {
@@ -135,7 +105,6 @@ impl Cell {
         }
     }
 
-    /// a cell holding `ch` with default colours.
     #[must_use]
     pub const fn new(ch: char) -> Self {
         Self {
@@ -144,7 +113,6 @@ impl Cell {
         }
     }
 
-    /// a cell holding `ch` in `style`.
     #[must_use]
     pub const fn styled(ch: char, style: Style) -> Self {
         Self {
@@ -155,20 +123,17 @@ impl Cell {
         }
     }
 
-    /// returns `true` when both cells render identically.
     #[must_use]
     pub fn same_style(self, other: Self) -> bool {
         self.fg == other.fg && self.bg == other.bg && self.attrs == other.attrs
     }
 
-    /// returns `true` for the hidden half of a wide glyph.
     #[must_use]
     pub const fn is_continuation(self) -> bool {
         self.ch == CONTINUATION
     }
 }
 
-/// a rectangular grid of cells.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Surface {
     cols: u16,
@@ -177,7 +142,6 @@ pub struct Surface {
 }
 
 impl Surface {
-    /// creates a blank surface, or `None` for a degenerate or oversized size.
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> Option<Self> {
         let len = usize::from(cols).checked_mul(usize::from(rows))?;
@@ -191,16 +155,18 @@ impl Surface {
         })
     }
 
-    /// width in cells.
     #[must_use]
     pub const fn cols(&self) -> u16 {
         self.cols
     }
 
-    /// height in cells.
     #[must_use]
     pub const fn rows(&self) -> u16 {
         self.rows
+    }
+
+    pub fn cells_mut(&mut self) -> &mut [Cell] {
+        &mut self.cells
     }
 
     pub(crate) fn row_cells(&self, y: u16) -> &[Cell] {
@@ -209,13 +175,11 @@ impl Surface {
         &self.cells[start..start + width]
     }
 
-    /// returns a cell, or `None` outside the surface.
     #[must_use]
     pub fn get(&self, x: i32, y: i32) -> Option<&Cell> {
         self.cells.get(self.index(x, y)?)
     }
 
-    /// writes a cell, ignoring out-of-range coordinates.
     pub fn put(&mut self, x: i32, y: i32, cell: Cell) {
         if let Some(index) = self.index(x, y)
             && let Some(target) = self.cells.get_mut(index)
@@ -224,17 +188,14 @@ impl Surface {
         }
     }
 
-    /// fills the whole surface.
     pub fn fill(&mut self, cell: Cell) {
         self.cells.fill(cell);
     }
 
-    /// clears to blanks.
     pub fn clear(&mut self) {
         self.fill(Cell::blank());
     }
 
-    /// fills a rectangle, clipped to the surface.
     pub fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, cell: Cell) {
         if width <= 0 || height <= 0 {
             return;
@@ -246,7 +207,6 @@ impl Surface {
         }
     }
 
-    /// draws a horizontal line, inclusive of both endpoints.
     pub fn hline(&mut self, x0: i32, x1: i32, y: i32, cell: Cell) {
         if x0 > x1 {
             return;
@@ -256,7 +216,6 @@ impl Surface {
         }
     }
 
-    /// draws a vertical line, inclusive of both endpoints.
     pub fn vline(&mut self, x: i32, y0: i32, y1: i32, cell: Cell) {
         if y0 > y1 {
             return;
@@ -266,8 +225,6 @@ impl Surface {
         }
     }
 
-    /// clip by display width and return the next column.
-    /// wide glyphs reserve a [`CONTINUATION`] cell.
     pub fn put_str(&mut self, x: i32, y: i32, text: &str, style: Style, mode: WidthMode) -> i32 {
         let mut cursor = x;
         if y < 0 || y >= i32::from(self.rows) {
@@ -310,7 +267,6 @@ impl Surface {
         cursor
     }
 
-    /// returns the row as a string with continuation markers removed.
     #[must_use]
     pub fn row_text(&self, y: u16) -> String {
         let mut out = String::with_capacity(usize::from(self.cols));

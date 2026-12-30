@@ -1,7 +1,7 @@
-//! coordinate transforms, sampling, rasterisation and layered composition
-
 pub mod implicit;
 pub mod nice;
+mod polar;
+pub use polar::sample_polar;
 pub mod raster;
 pub mod sample;
 pub mod scene;

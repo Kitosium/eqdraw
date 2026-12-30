@@ -1,7 +1,5 @@
 //! display widths from Python unicodedata 16.0.0
 
-/// sorted ranges of zero-width code points (combining marks and format
-/// characters).
 pub const ZERO_WIDTH: &[(u32, u32)] = &[
     (0xAD, 0xAD),
     (0x300, 0x36F),
@@ -373,7 +371,6 @@ pub const ZERO_WIDTH: &[(u32, u32)] = &[
     (0xE0100, 0xE01EF),
 ];
 
-/// sorted ranges of East Asian wide and fullwidth code points.
 pub const WIDE: &[(u32, u32)] = &[
     (0x1100, 0x115F),
     (0x231A, 0x231B),
@@ -499,7 +496,6 @@ pub const WIDE: &[(u32, u32)] = &[
     (0x30000, 0x3FFFD),
 ];
 
-/// sorted ranges of East Asian ambiguous-width code points.
 pub const AMBIGUOUS: &[(u32, u32)] = &[
     (0xA1, 0xA1),
     (0xA4, 0xA4),
@@ -682,23 +678,17 @@ pub const AMBIGUOUS: &[(u32, u32)] = &[
     (0x100000, 0x10FFFD),
 ];
 
-/// marker stored in the second cell of a double-width character.
 pub const CONTINUATION: char = '\u{0}';
 
-/// how East Asian widths are interpreted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WidthMode {
-    /// `W`/`F` are two cells, `A` is one.
     #[default]
     Auto,
-    /// `A` is also two cells.
     Wide,
-    /// `W`/`F` are forced to one cell.
     Narrow,
 }
 
 impl WidthMode {
-    /// parses the `--width-mode` value.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -709,7 +699,6 @@ impl WidthMode {
         }
     }
 
-    /// CLI spelling.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -720,7 +709,6 @@ impl WidthMode {
     }
 }
 
-/// returns the number of terminal cells a character occupies.
 #[must_use]
 pub fn char_width(ch: char, mode: WidthMode) -> usize {
     let cp = u32::from(ch);
@@ -742,7 +730,6 @@ pub fn char_width(ch: char, mode: WidthMode) -> usize {
     1
 }
 
-/// returns the number of cells a string occupies.
 #[must_use]
 pub fn str_width(text: &str, mode: WidthMode) -> usize {
     text.chars().map(|ch| char_width(ch, mode)).sum()

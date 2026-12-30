@@ -107,6 +107,13 @@ impl Sliders {
         changed
     }
 
+    pub(crate) fn pause_all(&mut self) {
+        for motion in self.motions.values_mut() {
+            motion.last = None;
+        }
+        self.next_frame = None;
+    }
+
     pub(crate) const fn deadline(&self) -> Option<Instant> {
         self.next_frame
     }

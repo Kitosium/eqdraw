@@ -1,5 +1,3 @@
-//! borrowed tokens with byte spans
-
 use crate::error::{ParseError, ParseErrorKind};
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
@@ -14,7 +12,6 @@ pub(crate) fn compact_x_product(name: &str) -> bool {
     }
 }
 
-/// streaming lexer.
 #[derive(Clone, Debug)]
 pub struct Lexer<'a> {
     src: &'a str,
@@ -23,7 +20,6 @@ pub struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
-    /// creates a lexer over `src`.
     #[must_use]
     pub const fn new(src: &'a str) -> Self {
         Self {
@@ -33,7 +29,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// returns the remaining, not yet lexed source.
     #[must_use]
     pub fn remainder(&self) -> &'a str {
         self.src.get(self.pos..).unwrap_or_default()
@@ -164,7 +159,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// produces the next token, or `None` at end of input.
     pub fn next_token(&mut self) -> Option<Result<Token<'a>, ParseError>> {
         if let Some(token) = self.pending.take() {
             return Some(Ok(token));
@@ -247,7 +241,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// collects every token, ending with [`TokenKind::Eof`].
     pub fn tokenize(mut self) -> Result<Vec<Token<'a>>, ParseError> {
         let mut out = Vec::with_capacity(16);
         while let Some(token) = self.next_token() {

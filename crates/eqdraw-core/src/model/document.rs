@@ -1,5 +1,3 @@
-//! document model: expressions, classification and compilation
-
 mod geometry;
 
 use core::fmt;
@@ -12,47 +10,34 @@ use crate::parser::{Function, canonical_name, constant, parse_curve, parse_with}
 use crate::plot::viewport::Viewport;
 use crate::span::Span;
 
-use super::settings::Settings;
+use super::settings::{Coordinates, Settings};
 use super::slider::SliderRange;
 
-/// identifier of an expression inside a document.
 pub type ExprId = u32;
 
-/// identifier of a document.
 pub type DocId = u32;
 
-/// maximum expressions kept in one document.
 pub const MAX_EXPRESSIONS: usize = 100;
 
-/// maximum bytes of a single expression source.
 pub const MAX_SOURCE_LEN: usize = 4096;
 
-/// default slider range, matching the Desmos-style `-10..10` control.
 pub const DEFAULT_SLIDER_MIN: f64 = -10.0;
-/// default slider range upper bound.
 pub const DEFAULT_SLIDER_MAX: f64 = 10.0;
-/// default slider increment.
 pub const DEFAULT_SLIDER_STEP: f64 = 0.1;
 
-/// an RGB colour stored with a document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rgb {
-    /// red channel.
     pub r: u8,
-    /// green channel.
     pub g: u8,
-    /// blue channel.
     pub b: u8,
 }
 
 impl Rgb {
-    /// creates an RGB colour.
     #[must_use]
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b }
     }
 
-    /// parses `#rrggbb` or `rrggbb`.
     #[must_use]
     pub fn parse_hex(text: &str) -> Option<Self> {
         let hex = text.strip_prefix('#').unwrap_or(text);
@@ -65,7 +50,6 @@ impl Rgb {
         Some(Self { r, g, b })
     }
 
-    /// formats as `#rrggbb`.
     #[must_use]
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
@@ -78,66 +62,41 @@ impl fmt::Display for Rgb {
     }
 }
 
-/// how an expression should be drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExpressionKind {
-    /// `y = f(x)`, or a bare `f(x)`.
     Explicit,
-    /// a relation in `x` and `y` such as `x^2 + y^2 = 1`.
     Implicit,
-    /// `y < f(x)` and friends.
     Inequality {
-        /// `true` for `<`, `>` and `!=`.
         strict: bool,
-        /// the comparison operator itself.
         boundary: CmpOp,
     },
-    /// `(x(t), y(t))` over `t_min..=t_max`.
     Parametric {
-        /// lower parameter bound.
         t_min: f64,
-        /// upper parameter bound.
         t_max: f64,
     },
-    /// `r = f(theta)` over `theta_min..=theta_max`.
+    /// radial curve with bounds in radians
     Polar {
-        /// lower angle bound.
         theta_min: f64,
-        /// upper angle bound.
         theta_max: f64,
     },
-    /// a single point.
     Point,
-    /// a finite segment between two coordinates or named points.
     Segment,
-    /// a named function, plotted directly when it has one parameter.
     Definition {
-        /// defined name.
         name: String,
-        /// parameter names, empty for a value.
         params: Vec<String>,
     },
-    /// a variable with an interactive range.
     Slider {
-        /// variable name.
         name: String,
-        /// minimum value.
         min: f64,
-        /// maximum value.
         max: f64,
-        /// increment, if any.
         step: Option<f64>,
     },
-    /// a data table.
     Table,
-    /// free text, never compiled.
     Note,
-    /// classification failed.
     Error,
 }
 
 impl ExpressionKind {
-    /// stable name used by the `.eqd` format.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -156,7 +115,6 @@ impl ExpressionKind {
         }
     }
 
-    /// parses a stable name, filling payload fields with defaults.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -193,7 +151,6 @@ impl ExpressionKind {
         }
     }
 
-    /// returns `true` when the kind produces a curve.
     #[must_use]
     pub fn is_plottable(&self) -> bool {
         matches!(
@@ -208,25 +165,19 @@ impl ExpressionKind {
         ) || matches!(self, Self::Definition { params, .. } if params.len() == 1)
     }
 
-    /// returns `true` when the kind consumes a series-palette slot.
     #[must_use]
     pub fn takes_slot(&self) -> bool {
         self.is_plottable() || matches!(self, Self::Slider { .. })
     }
 }
 
-/// a curve expression bound to frame slots. Implicit curves store `lhs - rhs`.
+/// implicit curves store `lhs - rhs`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Compiled {
-    /// bound arena.
     pub ast: Ast,
-    /// slot receiving the independent variable.
     pub x_slot: u16,
-    /// slot for the vertical coordinate of an implicit equation.
     pub y_slot: Option<u16>,
-    /// finite value of a constant curve such as `y=g(2)`.
     pub constant: Option<f64>,
-    /// total number of frame slots.
     pub slots: u16,
     /// slider variables, excluding the independent coordinate(s).
     pub variables: Vec<(String, u16)>,
@@ -234,44 +185,54 @@ pub struct Compiled {
 }
 
 impl Compiled {
-    /// creates a frame sized for this expression.
     #[must_use]
     pub fn frame(&self) -> Frame {
         Frame::new(usize::from(self.slots))
     }
 
-    /// evaluates at `x` using a caller-owned frame.
     pub fn eval_at(&self, frame: &mut Frame, x: f64) -> f64 {
         frame.set(self.x_slot, x);
         eval(&self.ast, frame)
     }
 }
 
-/// one expression card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expression {
-    /// stable identity inside the document.
     pub id: ExprId,
-    /// exactly what the user typed.
     pub source: String,
-    /// classified shape.
     pub kind: ExpressionKind,
-    /// compiled body, when the kind is graphable and parsing succeeded.
     pub compiled: Option<Compiled>,
-    /// initial slider value (before any interactive preview).
     pub slider_value: Option<f64>,
-    /// series slot (`1..=8`), or `0` for cards without a colour.
     pub slot: u8,
-    /// explicit colour, overriding the theme slot.
     pub color_override: Option<Rgb>,
-    /// whether the curve is drawn.
     pub visible: bool,
-    /// parse diagnostic, when compilation failed.
     pub error: Option<ParseError>,
 }
 
 impl Expression {
-    /// creates an expression and compiles it.
+    #[must_use]
+    pub fn coordinate_error(&self, mode: Coordinates) -> Option<&'static str> {
+        if !self.kind.is_plottable() {
+            return None;
+        }
+        let polar = matches!(self.kind, ExpressionKind::Polar { .. });
+        let uses = |names: &[&str]| {
+            self.compiled.as_ref().is_some_and(|compiled| {
+                compiled
+                    .variables
+                    .iter()
+                    .any(|(name, _)| names.contains(&name.as_str()))
+            })
+        };
+        match mode {
+            Coordinates::Polar if !polar || uses(&["x", "y", "r"]) => Some("polar: use r=f(theta)"),
+            Coordinates::Cartesian if polar || uses(&["theta", "r"]) => {
+                Some("cartesian: use x and y")
+            }
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn new(id: ExprId, source: impl Into<String>) -> Self {
         let mut expression = Self {
@@ -289,7 +250,6 @@ impl Expression {
         expression
     }
 
-    /// reclassifies and recompiles the current source.
     pub fn recompile(&mut self) {
         let (kind, problem) = {
             let classified = classify(&self.source);
@@ -324,7 +284,6 @@ impl Expression {
         self.recompile_current_kind();
     }
 
-    /// recompiles without reclassifying, for a kind loaded from a file.
     pub fn recompile_current_kind(&mut self) {
         self.compiled = None;
         self.slider_value = None;
@@ -333,6 +292,7 @@ impl Expression {
         match self.kind {
             ExpressionKind::Explicit
             | ExpressionKind::Implicit
+            | ExpressionKind::Polar { .. }
             | ExpressionKind::Inequality { .. }
             | ExpressionKind::Definition { .. } => self.set_compilation(self.compile_curve(&[])),
             ExpressionKind::Point | ExpressionKind::Segment => {
@@ -364,6 +324,7 @@ impl Expression {
             ExpressionKind::Definition { params, .. } if params.len() == 1 => {
                 canonical_name(&params[0])
             }
+            ExpressionKind::Polar { .. } => "theta",
             _ => "x",
         };
         let mut ast = if implicit
@@ -421,7 +382,6 @@ impl Expression {
         Some((parts.next()?, parts.next()?))
     }
 
-    /// returns the validated controls for a slider with a finite initial value.
     #[must_use]
     pub fn slider(&self) -> Option<(SliderRange, f64)> {
         let ExpressionKind::Slider { min, max, step, .. } = self.kind else {
@@ -430,7 +390,6 @@ impl Expression {
         Some((SliderRange::new(min, max, step)?, self.slider_value?))
     }
 
-    /// returns `true` when the expression parsed cleanly.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         if self.error.is_some() {
@@ -442,7 +401,6 @@ impl Expression {
         }
     }
 
-    /// estimated heap footprint, used by undo size limits.
     #[must_use]
     pub fn size_estimate(&self) -> usize {
         let mut size = core::mem::size_of::<Self>() + self.source.capacity();
@@ -463,20 +421,13 @@ impl Expression {
     }
 }
 
-/// a named module of expressions with one viewport and one set of settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
-    /// identity, assigned by the application.
     pub id: DocId,
-    /// human-readable title.
     pub title: String,
-    /// expression cards, in display order.
     pub expressions: Vec<Expression>,
-    /// visible math window.
     pub viewport: Viewport,
-    /// persisted settings.
     pub settings: Settings,
-    /// next free series-palette slot (`1..=8`).
     pub next_slot: u8,
 }
 
@@ -487,7 +438,6 @@ impl Default for Document {
 }
 
 impl Document {
-    /// creates an empty document.
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -500,7 +450,6 @@ impl Document {
         }
     }
 
-    /// appends an expression, or returns `None` at the document limits.
     pub fn add(&mut self, source: impl Into<String>) -> Option<ExprId> {
         let source = source.into();
         if self.expressions.len() >= MAX_EXPRESSIONS || source.len() > MAX_SOURCE_LEN {
@@ -532,7 +481,6 @@ impl Document {
         Some(id)
     }
 
-    /// add controls for unassigned parameters, returning the first new card index.
     pub fn add_missing_sliders(&mut self, id: ExprId) -> Option<usize> {
         let compiled = self.get(id)?.compiled.as_ref()?;
         let missing: Vec<_> = compiled
@@ -559,7 +507,6 @@ impl Document {
         (self.expressions.len() > first).then_some(first)
     }
 
-    /// removes an expression.
     pub fn remove(&mut self, id: ExprId) -> bool {
         let definition = self.get(id).is_some_and(Expression::requires_linking);
         let before = self.expressions.len();
@@ -574,7 +521,6 @@ impl Document {
         removed
     }
 
-    /// returns an expression by id.
     #[must_use]
     pub fn get(&self, id: ExprId) -> Option<&Expression> {
         self.expressions
@@ -582,14 +528,12 @@ impl Document {
             .find(|expression| expression.id == id)
     }
 
-    /// returns a mutable expression by id.
     pub fn get_mut(&mut self, id: ExprId) -> Option<&mut Expression> {
         self.expressions
             .iter_mut()
             .find(|expression| expression.id == id)
     }
 
-    /// replaces the source of an expression and recompiles it.
     pub fn set_source(&mut self, id: ExprId, source: impl Into<String>) -> bool {
         let source = source.into();
         if source.len() > MAX_SOURCE_LEN {
@@ -618,7 +562,6 @@ impl Document {
         true
     }
 
-    /// recompiles every expression.
     pub fn recompile_all(&mut self) {
         for expression in &mut self.expressions {
             expression.recompile();
@@ -653,6 +596,7 @@ impl Document {
                         ExpressionKind::Explicit
                             | ExpressionKind::Inequality { .. }
                             | ExpressionKind::Implicit
+                            | ExpressionKind::Polar { .. }
                             | ExpressionKind::Definition { .. }
                             | ExpressionKind::Point
                             | ExpressionKind::Segment
@@ -688,7 +632,6 @@ impl Document {
         1
     }
 
-    /// estimated heap footprint.
     #[must_use]
     pub fn size_estimate(&self) -> usize {
         core::mem::size_of::<Self>()
@@ -710,8 +653,6 @@ impl Document {
     }
 }
 
-/// returns the right-hand side of the first top-level relation, or the whole
-/// trimmed source when there is none.
 #[must_use]
 pub fn explicit_rhs(source: &str) -> &str {
     let text = source.trim();
@@ -734,7 +675,9 @@ fn bind_curve(mut ast: Ast, independent: &str, implicit: bool) -> Compiled {
         let Some(name) = ast.symbol_name(symbol) else {
             continue;
         };
-        let slot = if name == independent || (name == "x" && !independent.is_empty()) {
+        let slot = if name == independent
+            || (name == "x" && !independent.is_empty() && independent != "theta")
+        {
             0
         } else if implicit && name == "y" {
             1

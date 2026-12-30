@@ -7,6 +7,7 @@ pub(super) struct SaveDialog {
     pub(super) caret: usize,
     pub(super) message: Option<String>,
     pub(super) overwrite: bool,
+    pub(super) resume_settings: Option<super::settings::Menu>,
 }
 
 impl SaveDialog {
@@ -60,9 +61,7 @@ impl SaveDialog {
             self.message = Some("enter a file name".into());
             return None;
         }
-        if path.extension().is_none() {
-            path.set_extension("eqd");
-        }
+        path.set_extension("eqd");
         if path.exists() && !self.overwrite {
             self.overwrite = true;
             self.message = Some("file exists: overwrite?".into());
@@ -75,7 +74,16 @@ impl SaveDialog {
 impl App {
     pub(super) fn save(&mut self, save_as: bool) {
         if !save_as && let Some(path) = self.path.clone() {
-            self.write_document(path);
+            if path.extension().is_some_and(|ext| ext == "eqd") {
+                self.write_document(path);
+            } else {
+                let name = path.with_extension("eqd").to_string_lossy().into_owned();
+                self.overlay = Overlay::Save(SaveDialog {
+                    caret: name.len(),
+                    name,
+                    ..SaveDialog::default()
+                });
+            }
             return;
         }
         self.dragging = None;
@@ -88,7 +96,8 @@ impl App {
             return;
         };
         match action {
-            Action::Cancel | Action::Quit => self.overlay = Overlay::None,
+            Action::Cancel => self.close_save_dialog(),
+            Action::Quit => self.overlay = Overlay::None,
             Action::Submit | Action::Save => {
                 if let Some(path) = dialog.target() {
                     self.write_document(path);
@@ -99,12 +108,20 @@ impl App {
         }
     }
 
+    fn close_save_dialog(&mut self) {
+        if let Overlay::Save(dialog) = std::mem::take(&mut self.overlay)
+            && let Some(menu) = dialog.resume_settings
+        {
+            self.overlay = Overlay::Settings(menu);
+        }
+    }
+
     fn write_document(&mut self, path: PathBuf) {
         if !self.input.trim().is_empty() {
             self.focus = Focus::Input;
             self.submit();
             if !self.input.trim().is_empty() {
-                self.overlay = Overlay::None;
+                self.close_save_dialog();
                 return;
             }
         }
@@ -118,7 +135,7 @@ impl App {
         match io::save(&self.document, &path) {
             Ok(()) => {
                 self.dirty = false;
-                self.overlay = Overlay::None;
+                self.close_save_dialog();
                 self.notify(format!("saved {}", path.display()), ToastKind::Success);
                 self.path = Some(path);
             }

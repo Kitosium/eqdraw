@@ -44,7 +44,6 @@ pub(super) fn is_segment(rhs: &str) -> bool {
 }
 
 impl Expression {
-    /// name shown next to a point marker, if present.
     #[must_use]
     pub fn point_name(&self) -> Option<&str> {
         if self.kind != ExpressionKind::Point {
@@ -57,7 +56,6 @@ impl Expression {
 }
 
 impl Compiled {
-    /// evaluate a point (index 0) or segment endpoint (index 0 or 1).
     #[must_use]
     pub fn coordinate(&self, frame: &Frame, index: usize) -> Option<(f64, f64)> {
         let [x, y] = self

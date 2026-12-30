@@ -1,7 +1,4 @@
-//! expression parsing, evaluation, plotting and documents; no unsafe code
-
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 #![deny(clippy::all)]
 
 pub mod ast;

@@ -1,17 +1,11 @@
-//! persisted rendering and interaction settings
-
-/// angle unit used by trigonometric functions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AngleMode {
-    /// radians (default).
     #[default]
     Radians,
-    /// degrees.
     Degrees,
 }
 
 impl AngleMode {
-    /// stable name used by the `.eqd` format.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -20,7 +14,6 @@ impl AngleMode {
         }
     }
 
-    /// parses a stable name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -31,22 +24,16 @@ impl AngleMode {
     }
 }
 
-/// catppuccin flavour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Flavour {
-    /// dark, medium contrast (default).
     #[default]
     Mocha,
-    /// darkest of the dark flavours.
     Macchiato,
-    /// dark but softer.
     Frappe,
-    /// light flavour.
     Latte,
 }
 
 impl Flavour {
-    /// stable name used by the `.eqd` format.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -57,7 +44,6 @@ impl Flavour {
         }
     }
 
-    /// parses a stable name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -69,34 +55,25 @@ impl Flavour {
         }
     }
 
-    /// all flavours, in menu order.
     pub const ALL: [Self; 4] = [Self::Mocha, Self::Macchiato, Self::Frappe, Self::Latte];
 
-    /// returns `true` for the light flavour.
     #[must_use]
     pub const fn is_light(self) -> bool {
         matches!(self, Self::Latte)
     }
 }
 
-/// terminal colour capability.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorDepth {
-    /// detect at startup, then pin in the document.
     #[default]
     Auto,
-    /// 24-bit SGR.
     Truecolor,
-    /// xterm 256-colour palette.
     Ansi256,
-    /// the 16 base SGR colours.
     Ansi16,
-    /// no colour; attributes only.
     Mono,
 }
 
 impl ColorDepth {
-    /// stable name used by the `.eqd` format.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -108,7 +85,6 @@ impl ColorDepth {
         }
     }
 
-    /// parses a stable name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -121,7 +97,6 @@ impl ColorDepth {
         }
     }
 
-    /// all depths, richest first.
     pub const ALL: [Self; 5] = [
         Self::Auto,
         Self::Truecolor,
@@ -131,18 +106,14 @@ impl ColorDepth {
     ];
 }
 
-/// braille line density.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineWidth {
-    /// one dot per stroke.
     #[default]
     Thin,
-    /// three dots per stroke.
     Thick,
 }
 
 impl LineWidth {
-    /// stable name used by the `.eqd` format.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -151,7 +122,6 @@ impl LineWidth {
         }
     }
 
-    /// parses a stable name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -162,43 +132,90 @@ impl LineWidth {
     }
 }
 
-/// rendering and interaction settings persisted with a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Coordinates {
+    #[default]
+    Cartesian,
+    Polar,
+}
+
+impl Coordinates {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cartesian => "cartesian",
+            Self::Polar => "polar",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "cartesian" => Some(Self::Cartesian),
+            "polar" => Some(Self::Polar),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridMode {
+    #[default]
+    On,
+    Dot,
+    Off,
+}
+
+impl GridMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Dot => "dot",
+            Self::Off => "off",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "on" | "true" | "1" => Some(Self::On),
+            "dot" => Some(Self::Dot),
+            "off" | "false" | "0" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn cycle(self, backwards: bool) -> Self {
+        match (self, backwards) {
+            (Self::On, false) | (Self::Off, true) => Self::Dot,
+            (Self::Dot, false) | (Self::On, true) => Self::Off,
+            (Self::Off, false) | (Self::Dot, true) => Self::On,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// angle unit.
+    pub coordinates: Coordinates,
     pub angle: AngleMode,
-    /// major grid.
-    pub grid: bool,
-    /// minor grid.
-    pub minor_grid: bool,
-    /// axis lines.
+    pub grid: GridMode,
     pub axes: bool,
-    /// tick labels.
     pub labels: bool,
-    /// trace overlay state.
     pub trace: bool,
-    /// catppuccin flavour.
-    pub theme: Flavour,
-    /// whether the flavour was auto-detected before being pinned.
-    pub theme_auto: bool,
-    /// colour capability.
-    pub color_depth: ColorDepth,
-    /// braille line density.
     pub line_width: LineWidth,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            coordinates: Coordinates::Cartesian,
             angle: AngleMode::Radians,
-            grid: true,
-            minor_grid: false,
+            grid: GridMode::On,
             axes: true,
             labels: true,
             trace: false,
-            theme: Flavour::Mocha,
-            theme_auto: false,
-            color_depth: ColorDepth::Auto,
             line_width: LineWidth::Thin,
         }
     }
@@ -237,10 +254,8 @@ mod tests {
     fn defaults_match_the_specification() {
         let settings = Settings::default();
         assert_eq!(settings.angle, AngleMode::Radians);
-        assert_eq!(settings.theme, Flavour::Mocha);
-        assert_eq!(settings.color_depth, ColorDepth::Auto);
-        assert!(settings.grid && settings.axes && settings.labels);
-        assert!(!settings.minor_grid, "the dense minor lattice is opt-in");
+        assert_eq!(settings.grid, super::GridMode::On);
+        assert!(settings.axes && settings.labels);
         assert!(!settings.trace);
         assert!(!Flavour::Mocha.is_light());
         assert!(Flavour::Latte.is_light());

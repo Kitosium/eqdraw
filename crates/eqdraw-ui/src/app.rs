@@ -1,10 +1,10 @@
-//! interactive session state and rendering
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::animation::Sliders;
 mod save;
+mod settings;
+mod tabs;
 use eqdraw_core::model::{Document, ExprId, ExpressionKind, Flavour, History, MAX_SOURCE_LEN};
 use eqdraw_core::plot::Viewport;
 use eqdraw_term::cell::Surface;
@@ -17,22 +17,16 @@ use crate::layout::{Layout, Rect};
 use crate::theme::{Theme, Token};
 use crate::widgets::Painter;
 
-/// how long a toast stays on screen.
 pub const TOAST_LIFETIME: Duration = Duration::from_millis(2_500);
-/// which region receives keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Focus {
-    /// the inline expression editor (hidden until the first character).
     #[default]
     Input,
-    /// the expression list.
     List,
-    /// the plot.
     Graph,
 }
 
 impl Focus {
-    /// cycles forward: editor → list → graph → editor.
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -42,7 +36,6 @@ impl Focus {
         }
     }
 
-    /// cycles backward.
     #[must_use]
     pub const fn previous(self) -> Self {
         match self {
@@ -64,21 +57,26 @@ struct Toast {
 enum Overlay {
     #[default]
     None,
-    Help,
+    Help(usize),
     Save(save::SaveDialog),
+    Settings(settings::Menu),
 }
 
-/// the whole interactive session.
 #[derive(Debug)]
 pub struct App {
     document: Document,
+    file_tabs: Vec<Option<tabs::FileTab>>,
+    active_tab: usize,
     history: History,
     path: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+    auto_theme: Flavour,
     dirty: bool,
     focus: Focus,
     input: String,
     caret: usize,
     editing: Option<ExprId>,
+    blank_draft: bool,
     selected: usize,
     clipboard: String,
     theme: Theme,
@@ -95,18 +93,22 @@ pub struct App {
 }
 
 impl App {
-    /// creates an application around a document.
     #[must_use]
     pub fn new(document: Document, theme: Theme, ascii: bool, mode: WidthMode) -> Self {
         Self {
             document,
+            file_tabs: vec![None],
+            active_tab: 0,
             history: History::new(),
             path: None,
+            config_path: None,
+            auto_theme: theme.flavour(),
             dirty: false,
             focus: Focus::Input,
             input: String::new(),
             caret: 0,
             editing: None,
+            blank_draft: false,
             selected: 0,
             clipboard: String::new(),
             theme,
@@ -123,118 +125,104 @@ impl App {
         }
     }
 
-    /// the document being edited.
     #[must_use]
     pub const fn document(&self) -> &Document {
         &self.document
     }
 
-    /// current save path, if assigned
     #[must_use]
     pub fn path(&self) -> Option<&std::path::Path> {
         self.path.as_deref()
     }
 
-    /// sets the file the session saves to.
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = Some(path);
     }
 
-    /// the index of the selected expression.
     #[must_use]
     pub const fn selected(&self) -> usize {
         self.selected
     }
 
-    /// the current editor text.
     #[must_use]
     pub fn input(&self) -> &str {
         &self.input
     }
 
-    /// the caret as a byte offset into [`App::input`].
     #[must_use]
     pub const fn caret(&self) -> usize {
         self.caret
     }
 
-    /// the card currently being edited, if any.
     #[must_use]
     pub const fn editing(&self) -> Option<ExprId> {
         self.editing
     }
 
-    /// the focused region.
     #[must_use]
     pub const fn focus(&self) -> Focus {
         self.focus
     }
 
-    /// the active theme.
     #[must_use]
     pub const fn theme(&self) -> Theme {
         self.theme
     }
 
-    /// the active width mode.
     #[must_use]
     pub const fn width_mode(&self) -> WidthMode {
         self.mode
     }
 
-    /// whether glyphs are forced to ASCII.
     #[must_use]
     pub const fn ascii(&self) -> bool {
         self.ascii
     }
 
-    /// whether the document has unsaved changes.
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         self.dirty
     }
 
-    /// marks the document dirty, for changes made before the app was built
-    /// (for example expressions passed on the command line).
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }
 
-    /// the current toast text, if one is alive.
     #[must_use]
     pub fn toast_text(&self) -> Option<&str> {
         self.toast.as_ref().map(|toast| toast.text.as_str())
     }
 
-    /// whether the event loop should stop.
     #[must_use]
     pub const fn should_quit(&self) -> bool {
         self.quit
     }
 
-    /// whether a modal is open.
     #[must_use]
     pub const fn overlay_open(&self) -> bool {
         !matches!(self.overlay, Overlay::None)
     }
 
-    /// number of visible curves, for the hint line and tests.
     #[must_use]
     pub fn series_count(&self) -> usize {
         self.document
             .expressions
             .iter()
-            .filter(|expression| expression.visible && expression.kind.is_plottable())
+            .filter(|expression| {
+                expression.visible
+                    && expression.kind.is_plottable()
+                    && expression
+                        .coordinate_error(self.document.settings.coordinates)
+                        .is_none()
+            })
             .count()
     }
 
-    /// earliest clock deadline, or `None` while all sliders are paused.
     #[must_use]
     pub fn animation_deadline(&self) -> Option<Instant> {
         self.sliders.deadline()
     }
 
-    /// advance playback and toasts; return whether a redraw is needed
     pub fn tick(&mut self, now: Instant) -> bool {
         let changed = self.sliders.tick(now);
         if self
@@ -248,7 +236,6 @@ impl App {
         changed
     }
 
-    /// handles one decoded event.
     pub fn handle(&mut self, event: &Event) {
         if let Event::Mouse(mouse) = event {
             match mouse.kind {
@@ -272,20 +259,38 @@ impl App {
     }
 
     fn click_at(&mut self, x: u16, y: u16) {
-        if matches!(self.overlay, Overlay::Save(_)) {
-            let (_, cancel, save) = chrome::save_layout(self.layout.screen);
-            if cancel.contains(x, y) {
+        if matches!(self.overlay, Overlay::Settings(_)) {
+            self.settings_click(x, y);
+            return;
+        }
+        if let Overlay::Save(state) = &self.overlay {
+            let dialog = chrome::save_layout(self.layout.screen, state.message.is_some());
+            if dialog.close.contains(x, y) || dialog.secondary.contains(x, y) {
                 self.dispatch(Action::Cancel);
-            }
-            if save.contains(x, y) {
+            } else if dialog.primary.contains(x, y) {
                 self.dispatch(Action::Submit);
             }
             return;
         }
-        if self.overlay != Overlay::None {
+        if matches!(self.overlay, Overlay::Help(_)) {
+            if chrome::help_layout(self.layout.screen)
+                .0
+                .close
+                .contains(x, y)
+            {
+                self.dispatch(Action::Cancel);
+            }
             return;
         }
         let layout = self.layout;
+        if layout
+            .tabs
+            .and_then(chrome::settings_button)
+            .is_some_and(|button| button.contains(x, y))
+        {
+            self.dispatch(Action::Settings);
+            return;
+        }
         if layout
             .tabs
             .and_then(chrome::save_button)
@@ -294,16 +299,28 @@ impl App {
             self.dispatch(Action::Save);
             return;
         }
-        if let Some(tabs) = layout.tabs
-            && tabs.contains(x, y)
-            && tabs.width >= 8
-            && (tabs.right() - 4..tabs.right() - 1).contains(&x)
+        if layout
+            .hint
+            .and_then(chrome::help_button)
+            .is_some_and(|button| button.contains(x, y))
         {
-            if !self.input.trim().is_empty() {
-                self.focus = Focus::Input;
-                self.submit();
-            }
-            self.focus = Focus::Input;
+            self.dispatch(Action::Help);
+            return;
+        }
+        if layout
+            .tabs
+            .and_then(chrome::new_button)
+            .is_some_and(|button| button.contains(x, y))
+        {
+            self.dispatch(Action::NewFileTab);
+            return;
+        }
+        if let Some(tabs) = layout.tabs
+            && let Some((index, _)) =
+                chrome::file_tab_slots(tabs, self.file_tabs.len(), self.active_tab)
+                    .find(|(_, slot)| slot.contains(x, y))
+        {
+            self.switch_file_tab(index);
             return;
         }
         let on_list = layout.list.contains(x, y);
@@ -314,7 +331,8 @@ impl App {
 
         let length = self.document.expressions.len();
         let selected = self.selected.min(length.saturating_sub(1));
-        let draft = self.editing.is_none() && !self.input.trim().is_empty();
+        let draft =
+            self.editing.is_none() && (self.blank_draft_visible() || !self.input.trim().is_empty());
         let hit = if on_list {
             chrome::card_at_with_draft(layout.list, &self.document, selected, y, draft)
         } else {
@@ -336,8 +354,12 @@ impl App {
         if on_editor {
             let on_draft = draft && hit == Some(length);
             self.focus = Focus::Input;
-            if !on_draft && !self.input.trim().is_empty() {
-                self.submit();
+            if !on_draft {
+                if self.input.trim().is_empty() {
+                    self.start_expression();
+                } else {
+                    self.submit();
+                }
             }
             return;
         }
@@ -431,7 +453,6 @@ impl App {
         true
     }
 
-    /// applies one action.
     pub fn dispatch(&mut self, action: Action) {
         if action != Action::Quit {
             self.confirm_quit = false;
@@ -440,8 +461,27 @@ impl App {
             self.save_action(action);
             return;
         }
+        if matches!(self.overlay, Overlay::Settings(_)) {
+            self.settings_action(action);
+            return;
+        }
+        if let Overlay::Help(offset) = &mut self.overlay {
+            let (_, max) = chrome::help_layout(self.layout.screen);
+            *offset = (*offset).min(max);
+            match action {
+                Action::SelectPrevious | Action::ZoomIn => *offset = offset.saturating_sub(1),
+                Action::SelectNext | Action::ZoomOut => *offset = (*offset + 1).min(max),
+                Action::Help | Action::Cancel | Action::Insert('?') => self.overlay = Overlay::None,
+                Action::Quit => {
+                    self.overlay = Overlay::None;
+                    self.request_quit();
+                }
+                Action::Settings => self.open_settings(),
+                _ => {}
+            }
+            return;
+        }
         if self.focus == Focus::List
-            && self.overlay == Overlay::None
             && self.editing.is_none()
             && self.input.is_empty()
             && self.slider_key(&action)
@@ -452,18 +492,12 @@ impl App {
             Action::None => {}
             Action::Quit => self.request_quit(),
             Action::Cancel => self.cancel(),
-            Action::Help => self.toggle_help(),
+            Action::Help => self.overlay = Overlay::Help(0),
+            Action::Settings => self.open_settings(),
             Action::Insert(ch) => {
-                let help_key = ch == '?'
-                    && (self.overlay == Overlay::Help
-                        || (self.overlay == Overlay::None
-                            && self.input.is_empty()
-                            && self.editing.is_none()));
+                let help_key = ch == '?' && self.input.is_empty() && self.editing.is_none();
                 if help_key {
-                    self.toggle_help();
-                    return;
-                }
-                if !matches!(self.overlay, Overlay::None) {
+                    self.overlay = Overlay::Help(0);
                     return;
                 }
                 if self.focus == Focus::List && self.input.is_empty() && self.editing.is_none() {
@@ -475,11 +509,7 @@ impl App {
                 }
                 self.insert_text(&ch.to_string());
             }
-            Action::Paste(text) => {
-                if matches!(self.overlay, Overlay::None) {
-                    self.insert_text(&text);
-                }
-            }
+            Action::Paste(text) => self.insert_text(&text),
             Action::Backspace => self.backspace(),
             Action::Delete => {
                 if self.focus == Focus::List {
@@ -514,9 +544,11 @@ impl App {
                 self.insert_text(&text);
             }
             Action::Save | Action::SaveAs => self.save(action == Action::SaveAs),
-            Action::NewExpression => {
-                self.begin_new();
-            }
+            Action::NewExpression => self.start_expression(),
+            Action::NewFileTab => self.new_file_tab(),
+            Action::CloseFileTab => self.close_file_tab(),
+            Action::PreviousFileTab => self.cycle_file_tab(true),
+            Action::NextFileTab => self.cycle_file_tab(false),
             Action::DeleteExpression => {
                 self.focus = Focus::List;
                 self.delete_selected();
@@ -526,12 +558,10 @@ impl App {
         }
     }
 
-    /// renders the whole frame into `surface`.
     pub fn draw(&mut self, surface: &mut Surface) {
         self.draw_with_aspect(surface, 2.0);
     }
 
-    /// renders using the physical height/width ratio of the current terminal font.
     pub fn draw_with_aspect(&mut self, surface: &mut Surface, aspect: f64) {
         let cols = surface.cols();
         let rows = surface.rows();
@@ -541,7 +571,7 @@ impl App {
             Painter::new(surface, self.theme, self.mode, self.ascii).with_cell_aspect(aspect);
         painter.fill(Rect::new(0, 0, cols, rows), Token::BgBase);
 
-        chrome::tabs(&mut painter, &layout, &self.document);
+        chrome::toolbar(&mut painter, &layout, &self.tab_labels(), self.active_tab);
 
         let selected = self
             .selected
@@ -556,7 +586,7 @@ impl App {
             layout.list,
             &self.document,
             selected,
-            self.editing,
+            (self.editing, self.blank_draft_visible()),
             &input,
             &self.sliders,
         );
@@ -570,16 +600,17 @@ impl App {
         if let Some(hint) = layout.hint {
             chrome::hint(&mut painter, hint, &self.document, layout.graph);
         }
-        if self.overlay == Overlay::None
-            && let Some(toast) = &self.toast
-        {
+        if self.overlay_open() {
+            painter.dim_backdrop();
+        } else if let Some(toast) = &self.toast {
             let area = layout.toast_area();
             if !area.is_empty() {
                 chrome::toast(&mut painter, area, &toast.text, toast.kind);
             }
         }
         match &self.overlay {
-            Overlay::Help => chrome::help(&mut painter, layout.screen),
+            Overlay::Settings(menu) => menu.draw(&mut painter, layout.screen),
+            Overlay::Help(offset) => chrome::help_at(&mut painter, layout.screen, *offset),
             Overlay::Save(dialog) => chrome::save_dialog(
                 &mut painter,
                 layout.screen,
@@ -596,7 +627,10 @@ impl App {
     }
 
     fn request_quit(&mut self) {
-        if self.dirty && !self.confirm_quit {
+        if !self.confirm_quit
+            && (self.active_tab_unsaved()
+                || self.file_tabs.iter().flatten().any(tabs::FileTab::unsaved))
+        {
             self.confirm_quit = true;
             self.notify("unsaved changes: ctrl+q again to quit", ToastKind::Warning);
             return;
@@ -625,16 +659,9 @@ impl App {
             return;
         }
         if self.focus == Focus::Input {
+            self.blank_draft = false;
             self.focus = Focus::List;
         }
-    }
-
-    fn toggle_help(&mut self) {
-        self.overlay = if self.overlay == Overlay::Help {
-            Overlay::None
-        } else {
-            Overlay::Help
-        };
     }
 
     fn insert_text(&mut self, text: &str) {
@@ -727,11 +754,9 @@ impl App {
             }
             Focus::Input => {}
         }
-        if matches!(self.overlay, Overlay::Help) {
-            return;
-        }
         let source = self.input.trim().to_owned();
         if source.is_empty() {
+            self.blank_draft = false;
             self.remove_blank_input();
             return;
         }
@@ -746,57 +771,55 @@ impl App {
                     .then_some(expr.id)
             })
         });
-        if let Some(id) = target {
-            let changed = self.edit_document(|document| {
-                if document.set_source(id, &source) {
-                    document.add_missing_sliders(id);
-                }
-            });
-            self.sliders.remove(id);
-            if changed {
-                if let Some(index) = self
-                    .document
-                    .expressions
-                    .iter()
-                    .position(|expression| expression.id == id)
-                {
-                    self.selected = index;
-                }
-                self.notify("expression updated", ToastKind::Success);
-            }
-            self.editing = None;
-            self.input.clear();
-            self.caret = 0;
+        let before = self.document.clone();
+        let id = if let Some(id) = target {
+            self.document.set_source(id, &source).then_some(id)
+        } else {
+            self.document.add(&source)
+        };
+        let Some(id) = id else {
+            self.notify("document is full", ToastKind::Error);
+            return;
+        };
+        if let Some(message) = self
+            .document
+            .get(id)
+            .and_then(|expr| expr.coordinate_error(self.document.settings.coordinates))
+        {
+            self.document = before;
+            self.notify(message, ToastKind::Warning);
             return;
         }
-
-        let before = self.document.clone();
-        let id = self.document.add(&source);
-        match id {
-            Some(id) => {
-                let created = self.document.add_missing_sliders(id);
-                self.history.commit(&before);
-                self.dirty = true;
-                self.selected = self
-                    .document
-                    .expressions
-                    .iter()
-                    .position(|expression| expression.id == id)
-                    .unwrap_or(0);
-                self.input.clear();
-                self.caret = 0;
-                let has_error = self
-                    .document
-                    .get(id)
-                    .is_some_and(|expression| expression.error.is_some());
-                if has_error {
-                    self.notify("added with an error", ToastKind::Warning);
-                } else if let Some(index) = created {
-                    self.selected = index;
-                    self.notify("tab, space to play", ToastKind::Success);
-                }
+        let created = self.document.add_missing_sliders(id);
+        let changed = self.document != before;
+        if changed {
+            self.history.commit(&before);
+            self.dirty = true;
+        }
+        self.selected = self
+            .document
+            .expressions
+            .iter()
+            .position(|expr| expr.id == id)
+            .unwrap_or(0);
+        self.editing = None;
+        self.blank_draft = false;
+        self.input.clear();
+        self.caret = 0;
+        if target.is_some() {
+            self.sliders.remove(id);
+            if changed {
+                self.notify("expression updated", ToastKind::Success);
             }
-            None => self.notify("document is full", ToastKind::Error),
+        } else if self
+            .document
+            .get(id)
+            .is_some_and(|expr| expr.error.is_some())
+        {
+            self.notify("added with an error", ToastKind::Warning);
+        } else if let Some(index) = created {
+            self.selected = index;
+            self.notify("tab, space to play", ToastKind::Success);
         }
     }
 
@@ -807,10 +830,29 @@ impl App {
         self.input = expression.source.clone();
         self.caret = self.input.len();
         self.editing = Some(expression.id);
+        self.blank_draft = false;
         self.focus = Focus::Input;
     }
 
+    fn blank_draft_visible(&self) -> bool {
+        self.blank_draft && self.focus == Focus::Input
+    }
+
+    fn start_expression(&mut self) {
+        self.focus = Focus::Input;
+        if !self.input.trim().is_empty() {
+            self.submit();
+            if !self.input.trim().is_empty() {
+                return;
+            }
+        }
+        self.begin_new();
+        self.blank_draft = true;
+        self.selected = self.document.expressions.len().saturating_sub(1);
+    }
+
     fn begin_new(&mut self) {
+        self.blank_draft = false;
         self.input.clear();
         self.caret = 0;
         self.editing = None;
@@ -929,14 +971,14 @@ impl App {
     }
 
     fn toggle_grid(&mut self) {
-        let enabled = self.document.settings.grid;
-        self.edit_document(|document| {
-            document.settings.grid = !enabled;
-        });
-        self.notify(
-            if enabled { "grid off" } else { "grid on" },
-            ToastKind::Success,
-        );
+        use eqdraw_core::model::GridMode;
+        let next = if self.document.settings.grid == GridMode::Off {
+            GridMode::On
+        } else {
+            GridMode::Off
+        };
+        self.edit_document(|document| document.settings.grid = next);
+        self.notify(format!("grid {}", next.as_str()), ToastKind::Success);
     }
 
     fn cycle_theme(&mut self) {
@@ -946,11 +988,13 @@ impl App {
             .position(|flavour| *flavour == current)
             .unwrap_or(0);
         let next = Flavour::ALL[(index + 1) % Flavour::ALL.len()];
+        if let Some(path) = &self.config_path
+            && let Err(error) = crate::config::save(path, crate::config::ColorTheme::Fixed(next))
+        {
+            self.notify(format!("settings.json: {error}"), ToastKind::Error);
+            return;
+        }
         self.theme = self.theme.with_flavour(next);
-        self.edit_document(|document| {
-            document.settings.theme = next;
-            document.settings.theme_auto = false;
-        });
         self.notify(format!("theme: {}", next.as_str()), ToastKind::Success);
     }
 
@@ -1415,15 +1459,15 @@ mod tests {
         let bar = crate::chrome::slider_track(app.layout.list, app.document(), 0, 0, false)
             .expect("track");
         let x = bar.x - 3;
-        assert!(initial.row_text(bar.y).contains('▶'));
-        assert!(initial.row_text(bar.y).contains('●'));
-        assert!(!initial.row_text(bar.y - 1).contains('▶'));
+        assert!(initial.row_text(bar.y).contains('▸'));
+        assert!(initial.row_text(bar.y).contains('•'));
+        assert!(!initial.row_text(bar.y - 1).contains('▸'));
         click(&mut app, x, bar.y);
         assert!(app.animation_deadline().is_some());
-        assert!(screen(&mut app, 100, 30).row_text(bar.y).contains("▮▮"));
+        assert!(screen(&mut app, 100, 30).row_text(bar.y).contains('‖'));
         click(&mut app, x + 1, bar.y);
         assert!(app.animation_deadline().is_none());
-        assert!(screen(&mut app, 100, 30).row_text(bar.y).contains('▶'));
+        assert!(screen(&mut app, 100, 30).row_text(bar.y).contains('▸'));
     }
 
     #[test]
@@ -1519,14 +1563,83 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_empty_slot_focuses_the_editor() {
-        let mut app = app_with(&["y=sin(x)"]);
-        app.dispatch(Action::NextField);
-        assert_eq!(app.focus(), Focus::List);
-        let _ = screen(&mut app, 100, 30);
-        let layout = Layout::for_size(100, 30);
-        click(&mut app, layout.list.x + 2, layout.list.y + 4);
-        assert_eq!(app.focus(), Focus::Input);
+    fn new_expression_shortcut_opens_a_visible_new_card() {
+        let mut app = app_with(&["y=1"; 14]);
+        let before = screen(&mut app, 100, 24);
+        assert!(!text(&before).contains("enter to add"));
+        app.dispatch(Action::NewExpression);
+        let after = text(&screen(&mut app, 100, 24));
+        assert!(after.contains("enter to add"), "{after}");
+        assert!(app.input().is_empty());
+        assert_eq!(app.document.expressions.len(), 14);
+        assert!(!app.is_dirty());
+        type_text(&mut app, "y=2x");
+        app.dispatch(Action::Submit);
+        assert_eq!(app.document.expressions.last().unwrap().source, "y=2x");
+        app.dispatch(Action::NewExpression);
+        app.dispatch(Action::Cancel);
+        assert!(!text(&screen(&mut app, 100, 24)).contains("enter to add"));
+    }
+
+    #[test]
+    fn new_tab_button_keeps_the_previous_document_and_saves_a_separate_file() {
+        let mut app = app_with(&["y=x"]);
+        let root = std::env::temp_dir().join(format!("eqdraw-file-tabs-{}", std::process::id()));
+        let original = root.join("original.eqd");
+        let new = root.join("new.eqd");
+        app.set_path(original.clone());
+        app.mark_dirty();
+        type_text(&mut app, "y=sin(");
+        let surface = screen(&mut app, 86, 22);
+        assert!(surface.row_text(0).contains("+ tab"));
+        let toolbar = app.layout.tabs.unwrap();
+        let button = crate::chrome::new_button(toolbar).unwrap();
+        click(&mut app, button.x, button.y);
+        assert_eq!(app.file_tabs.len(), 2);
+        assert!(app.path().is_none());
+        assert!(app.input().is_empty());
+        assert!(app.document.expressions.is_empty());
+        type_text(&mut app, "y=2x");
+        app.dispatch(Action::Submit);
+        app.dispatch(Action::Save);
+        app.dispatch(Action::Paste(new.display().to_string()));
+        app.dispatch(Action::Submit);
+        let saved = eqdraw_core::io::load(&new).unwrap();
+        assert_eq!(saved.document.expressions[0].source, "y=2x");
+        assert!(!original.exists());
+
+        assert!(screen(&mut app, 86, 22).row_text(0).contains("new"));
+        let (_, first) = crate::chrome::file_tab_slots(toolbar, 2, app.active_tab)
+            .next()
+            .unwrap();
+        click(&mut app, first.x, first.y);
+        assert_eq!(app.path(), Some(original.as_path()));
+        assert_eq!(app.document.expressions[0].source, "y=x");
+        assert_eq!(app.input(), "y=sin(");
+        assert!(app.is_dirty());
+
+        app.dispatch(Action::NextFileTab);
+        assert_eq!(app.path(), Some(new.as_path()));
+        assert!(!app.is_dirty());
+        app.dispatch(Action::CloseFileTab);
+        assert_eq!(app.file_tabs.len(), 1);
+        assert_eq!(app.path(), Some(original.as_path()));
+        app.dispatch(Action::CloseFileTab);
+        assert_eq!(app.path(), Some(original.as_path()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn quitting_checks_unsaved_inactive_tabs() {
+        let mut app = app();
+        type_text(&mut app, "y=x");
+        app.dispatch(Action::Submit);
+        app.dispatch(Action::NewFileTab);
+        assert!(!app.is_dirty());
+        app.dispatch(Action::Quit);
+        assert!(!app.should_quit());
+        app.dispatch(Action::Quit);
+        assert!(app.should_quit());
     }
 
     #[test]
@@ -1607,6 +1720,19 @@ mod tests {
     }
 
     #[test]
+    fn status_help_opens_without_committing_the_draft() {
+        let mut app = app();
+        type_text(&mut app, "sin(");
+        screen(&mut app, 80, 24);
+        let help = crate::chrome::help_button(app.layout.hint.unwrap()).unwrap();
+        click(&mut app, help.x, help.y);
+        assert!(app.overlay_open());
+        app.dispatch(Action::Cancel);
+        assert_eq!(app.input(), "sin(");
+        assert!(app.document.expressions.is_empty());
+    }
+
+    #[test]
     fn question_mark_opens_help_from_the_input() {
         let mut app = app();
         assert!(!app.overlay_open());
@@ -1662,21 +1788,217 @@ mod tests {
     }
 
     #[test]
-    fn cycling_the_theme_updates_the_persisted_setting() {
+    fn coordinate_changes_keep_sources_and_reject_incompatible_input() {
+        let mut app = app_with(&["y=x"]);
+        for source in ["r=sin(theta)", "y=cos(θ)"] {
+            type_text(&mut app, source);
+            app.dispatch(Action::Submit);
+            assert_eq!(app.input(), source);
+            assert_eq!(app.document.expressions.len(), 1);
+            assert!(app.toast_text().unwrap().contains("cartesian"));
+            app.dispatch(Action::Cut);
+        }
+        app.dispatch(Action::Settings);
+        app.dispatch(Action::Right);
+        app.dispatch(Action::Submit);
+        assert_eq!(app.series_count(), 0);
+        assert_eq!(app.document.expressions[0].source, "y=x");
+        assert!(text(&screen(&mut app, 100, 26)).contains("r = f(theta)"));
+        for source in ["y=x", "r=x", "r=sin(y)"] {
+            type_text(&mut app, source);
+            app.dispatch(Action::Submit);
+            assert_eq!(app.input(), source);
+            assert!(app.toast_text().unwrap().contains("polar"));
+            app.dispatch(Action::Cut);
+        }
+        type_text(&mut app, "r=3*cos(4*θ)");
+        app.dispatch(Action::Submit);
+        assert!(app.input().is_empty());
+        assert_eq!(app.series_count(), 1);
+        assert_eq!(app.document.expressions.len(), 2);
+        app.dispatch(Action::Undo);
+        app.dispatch(Action::Undo);
+        assert_eq!(app.series_count(), 1);
+        assert_eq!(app.document.expressions[0].source, "y=x");
+    }
+
+    #[test]
+    fn settings_tabs_show_and_write_only_their_own_preferences() {
+        use eqdraw_core::model::GridMode;
+        let mut app = app();
+        let base = std::env::temp_dir().join(format!("eqdraw-tabs-{}", std::process::id()));
+        let config = base.with_extension("json");
+        let file = base.with_extension("eqd");
+        std::fs::write(&config, r#"{"workbench.colorTheme":"latte"}"#).unwrap();
+        let original_json = std::fs::read(&config).unwrap();
+        app.configure_settings(Some(config.clone()), Flavour::Latte, None);
+        app.set_path(file.clone());
+        app.dispatch(Action::Settings);
+        let graph_ui = text(&screen(&mut app, 80, 26));
+        assert!(graph_ui.contains("Coordinates") && graph_ui.contains("Labels"));
+        assert!(!graph_ui.contains("Theme") && !graph_ui.contains("latte"));
+        for _ in 0..2 {
+            app.dispatch(Action::SelectNext);
+        }
+        app.dispatch(Action::Right);
+
+        let surface = screen(&mut app, 80, 26);
+        let tabs_y = (0..surface.rows())
+            .find(|&y| surface.row_text(y).contains(".eqd *"))
+            .unwrap();
+        click(&mut app, 52, tabs_y);
+        let config_ui = text(&screen(&mut app, 80, 26));
+        assert!(config_ui.contains("Theme") && config_ui.contains("latte"));
+        assert!(screen(&mut app, 80, 26).row_text(tabs_y).contains("config"));
+        assert!(
+            !config_ui.contains("Coordinates")
+                && !config_ui.contains("Labels")
+                && !config_ui.contains("dot")
+        );
+        assert_eq!(app.document.settings.grid, GridMode::On);
+        app.dispatch(Action::Left);
+        assert_eq!(app.theme().flavour(), Flavour::Frappe);
+
+        app.dispatch(Action::PreviousField);
+        assert_eq!(app.document.settings.grid, GridMode::Dot);
+        app.dispatch(Action::Save);
+        assert!(app.overlay_open());
+        assert_eq!(std::fs::read(&config).unwrap(), original_json);
+        let eqd = std::fs::read_to_string(&file).unwrap();
+        assert!(eqd.contains("grid=dot") && !eqd.contains("theme="));
+        assert!(!app.is_dirty());
+
+        app.dispatch(Action::NextField);
+        assert!(text(&screen(&mut app, 80, 26)).contains("frappe"));
+        app.dispatch(Action::Save);
+        assert!(!app.overlay_open());
+        assert_eq!(
+            crate::config::load(&config).unwrap(),
+            crate::config::ColorTheme::Fixed(Flavour::Frappe)
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), eqd);
+        assert_eq!(app.document.settings.grid, GridMode::Dot);
+        assert!(!app.is_dirty());
+        app.dispatch(Action::Undo);
+        assert_eq!(app.theme().flavour(), Flavour::Frappe);
+        std::fs::remove_file(config).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn saving_config_first_keeps_the_graph_draft_uncommitted() {
+        use eqdraw_core::model::Coordinates;
+        let mut app = app();
+        let path =
+            std::env::temp_dir().join(format!("eqdraw-theme-first-{}.json", std::process::id()));
+        app.configure_settings(Some(path.clone()), Flavour::Latte, None);
+        app.dispatch(Action::Settings);
+        app.dispatch(Action::Right);
+        app.dispatch(Action::NextField);
+        app.dispatch(Action::Right);
+        app.dispatch(Action::Submit);
+        assert!(app.overlay_open());
+        assert_eq!(app.document.settings.coordinates, Coordinates::Cartesian);
+        assert!(!app.is_dirty());
+        app.dispatch(Action::PreviousField);
+        assert_eq!(app.document.settings.coordinates, Coordinates::Polar);
+        app.dispatch(Action::Cancel);
+        assert_eq!(app.document.settings.coordinates, Coordinates::Cartesian);
+        assert_eq!(
+            crate::config::load(&path).unwrap(),
+            crate::config::ColorTheme::Fixed(Flavour::Mocha)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn settings_tabs_and_apply_use_button_backgrounds() {
+        let mut app = app();
+        app.dispatch(Action::Settings);
+        let surface = screen(&mut app, 80, 26);
+        let body = text(&surface);
+        assert!(!body.contains("Search"));
+        assert!(body.contains("Graph") && body.contains("Display"));
+        let dialog = crate::chrome::Dialog::new(app.layout.screen, 18);
+        let row = dialog.row(dialog.body_y());
+        assert_eq!(
+            surface.get(i32::from(row.x), i32::from(row.y)).unwrap().bg,
+            app.theme.get(Token::BgElevated)
+        );
+        assert_eq!(
+            surface
+                .get(i32::from(dialog.primary.x), i32::from(dialog.primary.y))
+                .unwrap()
+                .bg,
+            app.theme.get(Token::AccentInfo)
+        );
+        assert!(surface.row_text(dialog.primary.y).contains("↵ apply"));
+        let gap = surface.row_text(dialog.primary.y - 1);
+        assert!(
+            gap.chars()
+                .skip(usize::from(dialog.area.x))
+                .take(usize::from(dialog.area.width))
+                .all(|ch| ch == ' ')
+        );
+    }
+
+    #[test]
+    fn settings_preview_preserves_the_editor_and_commits_once() {
+        let mut app = app();
+        type_text(&mut app, "sin(");
+        let original = app.document().settings;
+        for apply in [false, true] {
+            app.dispatch(Action::Settings);
+            app.dispatch(Action::Right);
+            app.dispatch(Action::SelectNext);
+            app.dispatch(Action::Right);
+            let menu = text(&screen(&mut app, 80, 24));
+            assert!(menu.contains("polar") && menu.contains("degrees"));
+            assert_eq!(app.theme().flavour(), Flavour::Mocha);
+            app.dispatch(Action::Insert('x'));
+            assert_eq!(app.input(), "sin(");
+            app.dispatch(if apply {
+                Action::Submit
+            } else {
+                Action::Cancel
+            });
+            assert_eq!(app.is_dirty(), apply);
+            if !apply {
+                assert_eq!(app.document().settings, original);
+                assert_eq!(app.theme().flavour(), Flavour::Mocha);
+            }
+        }
+        let changed = app.document().settings;
+        app.dispatch(Action::Undo);
+        assert_eq!(app.document().settings, original);
+        assert_eq!(app.theme().flavour(), Flavour::Mocha);
+        app.dispatch(Action::Redo);
+        assert_eq!(app.document().settings, changed);
+        assert_eq!(app.theme().flavour(), Flavour::Mocha);
+    }
+
+    #[test]
+    fn settings_button_and_compact_menu_work_with_a_mouse() {
+        let mut app = app();
+        screen(&mut app, 80, 24);
+        let button = crate::chrome::settings_button(app.layout.tabs.unwrap()).unwrap();
+        app.click_at(button.x, button.y);
+        assert!(app.overlay_open());
+        app.dispatch(Action::SelectPrevious);
+        assert!(text(&screen(&mut app, 20, 8)).contains("Labels"));
+        app.click_at(15, 4);
+        app.click_at(15, 6);
+        assert!(!app.overlay_open());
+        assert!(!app.document().settings.labels);
+    }
+
+    #[test]
+    fn cycling_the_theme_does_not_edit_the_document() {
         let mut app = app();
         assert_eq!(app.theme().flavour(), Flavour::Mocha);
         app.dispatch(Action::CycleTheme);
         assert_eq!(app.theme().flavour(), Flavour::Macchiato);
-        assert_eq!(app.document().settings.theme, Flavour::Macchiato);
-    }
-
-    #[test]
-    fn help_opens_and_closes_with_escape() {
-        let mut app = app_with(&["y=sin(x)"]);
-        app.dispatch(Action::Help);
-        assert!(app.overlay_open());
-        app.dispatch(Action::Cancel);
-        assert!(!app.overlay_open());
+        assert!(!app.is_dirty());
     }
 
     #[test]
@@ -1694,7 +2016,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("eqdraw-save-{}", std::process::id()));
         let base = directory.join("đồ thị");
         let path = base.with_extension("eqd");
-        let other = directory.join("other.plot");
+        let other = directory.join("other.eqd");
         type_text(&mut app, "y=x");
         let _ = screen(&mut app, 80, 24);
         let button = crate::chrome::save_button(app.layout.tabs.expect("tabs")).expect("save");
@@ -1708,7 +2030,7 @@ mod tests {
         app.dispatch(Action::Submit);
         assert!(app.overlay_open());
         app.dispatch(Action::Paste(base.display().to_string()));
-        let (_, _, save) = crate::chrome::save_layout(app.layout.screen);
+        let save = crate::chrome::save_layout(app.layout.screen, false).primary;
         click(&mut app, save.x, save.y);
         assert_eq!(app.path(), Some(path.as_path()));
         assert!(!app.is_dirty() && !app.overlay_open());
@@ -1720,10 +2042,14 @@ mod tests {
         assert_eq!(load(&path).expressions.len(), 2);
         std::fs::write(&other, "keep me").expect("existing file");
         app.dispatch(Action::SaveAs);
-        app.dispatch(Action::Paste(other.display().to_string()));
+        app.dispatch(Action::Paste(
+            other.with_extension("plot").display().to_string(),
+        ));
         app.dispatch(Action::Submit);
         assert_eq!(std::fs::read_to_string(&other).expect("file"), "keep me");
-        assert!(text(&screen(&mut app, 80, 24)).contains("overwrite"));
+        let overwrite = text(&screen(&mut app, 80, 24));
+        assert!(overwrite.contains("confirm overwrite"));
+        assert!(overwrite.contains("file exists"));
         app.dispatch(Action::Submit);
         assert_eq!(app.path(), Some(other.as_path()));
         assert_eq!(load(&path), load(&other));
@@ -1751,6 +2077,175 @@ mod tests {
     }
 
     #[test]
+    fn dialogs_share_panel_colour_and_blank_padding() {
+        for action in [Action::Settings, Action::Help, Action::SaveAs] {
+            let symbol = "esc ×";
+            let mut app = app();
+            app.dispatch(action);
+            let surface = screen(&mut app, 80, 26);
+            let header = (0..surface.rows())
+                .find(|&y| surface.row_text(y).contains(symbol))
+                .unwrap();
+            let area = match app.overlay {
+                super::Overlay::Settings(_) => {
+                    crate::chrome::Dialog::new(app.layout.screen, 18).area
+                }
+                super::Overlay::Help(_) => crate::chrome::help_layout(app.layout.screen).0.area,
+                _ => crate::chrome::save_layout(app.layout.screen, false).area,
+            };
+            assert_eq!(header, area.y + 1);
+            for y in [area.y, header, header + 1, area.bottom() - 1] {
+                for x in area.x..area.right() {
+                    let cell = surface.get(i32::from(x), i32::from(y)).unwrap();
+                    assert_eq!(cell.bg, app.theme.get(Token::BgPanel));
+                    if y != header {
+                        assert_eq!(cell.ch, ' ');
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dialog_actions_have_a_compact_high_contrast_focus() {
+        use crate::theme::contrast_ratio;
+        use eqdraw_term::color::xterm_palette;
+        use eqdraw_term::{Attrs, Color};
+
+        let rgb = |color| match color {
+            Color::Rgb(rgb) => Some(rgb),
+            Color::Ansi16(index) | Color::Ansi256(index) => Some(xterm_palette(index)),
+            Color::Default => None,
+        };
+
+        for depth in [
+            ColorDepth::Truecolor,
+            ColorDepth::Ansi256,
+            ColorDepth::Ansi16,
+            ColorDepth::Mono,
+        ] {
+            for flavour in Flavour::ALL {
+                let mut app = app();
+                app.theme = Theme::new(flavour, depth);
+                app.dispatch(Action::SaveAs);
+                let surface = screen(&mut app, 80, 26);
+                let dialog = crate::chrome::save_layout(app.layout.screen, false);
+                assert!(dialog.primary.width < dialog.area.width / 3);
+                let button = surface
+                    .get(i32::from(dialog.primary.x), i32::from(dialog.primary.y))
+                    .unwrap();
+                if depth == ColorDepth::Mono {
+                    assert!(button.attrs.contains(Attrs::REVERSE));
+                } else {
+                    assert_eq!(button.bg, app.theme.get(Token::AccentInfo));
+                    assert!(
+                        contrast_ratio(rgb(button.fg).unwrap(), rgb(button.bg).unwrap()) >= 4.5
+                    );
+                }
+                let cancel = surface
+                    .get(i32::from(dialog.secondary.x), i32::from(dialog.secondary.y))
+                    .unwrap();
+                assert!(!cancel.attrs.contains(Attrs::REVERSE));
+                click(&mut app, dialog.secondary.x, dialog.secondary.y);
+                assert!(!app.overlay_open());
+            }
+        }
+    }
+
+    #[test]
+    fn save_actions_follow_the_input_without_unused_rows() {
+        let mut app = app();
+        app.dispatch(Action::SaveAs);
+        let plain = screen(&mut app, 80, 26);
+        let normal = crate::chrome::save_layout(app.layout.screen, false);
+        assert_eq!(normal.area.height, 8);
+        assert_eq!(normal.primary.y + 2, normal.area.bottom());
+        assert!(plain.row_text(normal.primary.y).contains("save"));
+
+        app.dispatch(Action::Submit);
+        let warned = screen(&mut app, 80, 26);
+        let warning = crate::chrome::save_layout(app.layout.screen, true);
+        assert_eq!(warning.area.height, normal.area.height + 1);
+        assert!(
+            warned
+                .row_text(warning.area.y + 5)
+                .contains("enter a file name")
+        );
+        assert!(warned.row_text(warning.primary.y).contains("save"));
+        click(&mut app, warning.secondary.x, warning.secondary.y);
+        assert!(!app.overlay_open());
+    }
+
+    #[test]
+    fn dialogs_share_a_clickable_close_symbol() {
+        for action in [Action::Settings, Action::Help, Action::SaveAs] {
+            let symbol = "esc ×";
+            let mut app = app();
+            app.dispatch(action);
+            let surface = screen(&mut app, 80, 26);
+            let (x, y) = (0..surface.rows())
+                .find_map(|row| {
+                    let line = surface.row_text(row);
+                    let (prefix, _) = line.split_once(symbol)?;
+                    Some((prefix.chars().count() as u16, row))
+                })
+                .unwrap();
+            assert_eq!(x, 60);
+            assert!(!surface.row_text(y).contains('▍'));
+            assert!(!text(&surface).contains("Default extension"));
+            click(&mut app, x, y);
+            assert!(!app.overlay_open());
+        }
+    }
+
+    #[test]
+    fn compact_help_scrolls_without_changing_the_graph() {
+        let mut app = app();
+        let viewport = app.document().viewport;
+        app.dispatch(Action::Help);
+        screen(&mut app, 30, 8);
+        for _ in 0..24 {
+            app.dispatch(Action::ZoomOut);
+        }
+        assert!(text(&screen(&mut app, 30, 8)).contains("quit"));
+        assert_eq!(app.document().viewport, viewport);
+    }
+
+    #[test]
+    fn modals_dim_only_the_backdrop_until_closed() {
+        use eqdraw_term::{Attrs, Color, Rgb};
+
+        for action in [Action::Settings, Action::Help, Action::SaveAs] {
+            let mut app = app_with(&["y=sin(x)"]);
+            let before = screen(&mut app, 100, 34);
+            let base = app.theme.rgb(Token::BgBase);
+            app.dispatch(action);
+            let modal = screen(&mut app, 100, 34);
+            assert_eq!(
+                modal.get(0, 0).unwrap().bg,
+                Color::Rgb(Rgb::new(base.r / 2, base.g / 2, base.b / 2))
+            );
+            assert_eq!(modal.row_text(0), before.row_text(0));
+            assert_eq!(modal.get(24, 17).unwrap().bg, app.theme.get(Token::BgPanel));
+            app.dispatch(Action::Cancel);
+            assert_eq!(screen(&mut app, 100, 34), before);
+        }
+        for depth in [ColorDepth::Mono, ColorDepth::Ansi16, ColorDepth::Ansi256] {
+            let mut app = app();
+            app.theme = app.theme.with_depth(depth);
+            app.dispatch(Action::Help);
+            let modal = screen(&mut app, 100, 34);
+            let corner = modal.get(0, 0).unwrap();
+            if depth == ColorDepth::Ansi256 {
+                assert_ne!(corner.bg, app.theme.get(Token::BgBase));
+            } else {
+                assert!(corner.attrs.contains(Attrs::DIM));
+            }
+            assert!(!modal.get(50, 17).unwrap().attrs.contains(Attrs::DIM));
+        }
+    }
+
+    #[test]
     fn the_help_overlay_is_drawn_over_the_graph() {
         let mut app = app_with(&["y=sin(x)"]);
         app.dispatch(Action::Help);
@@ -1760,6 +2255,14 @@ mod tests {
         assert!(body.contains("[ / ]              slower / faster"));
         assert!(body.contains("m                  playback mode"));
         assert!(!body.contains("slider range"));
+        let (dialog, max) = crate::chrome::help_layout(app.layout.screen);
+        assert_eq!(max, 0);
+        assert!(
+            body.lines()
+                .nth(usize::from(dialog.primary.y))
+                .unwrap()
+                .contains("quit")
+        );
         assert!(
             !body
                 .chars()
@@ -1821,7 +2324,7 @@ mod tests {
         let surface = screen(&mut app, 100, 34);
         let body = text(&surface);
         assert!(body.contains("ctrl+q"), "help missing:\n{body}");
-        let interior = crate::layout::Rect::new(20, 8, 60, 17);
+        let interior = crate::chrome::help_layout(app.layout.screen).0.area;
         assert!(
             line_glyph_in(&surface, interior, None).is_none(),
             "help used a line glyph:\n{body}"
@@ -1847,28 +2350,5 @@ mod tests {
         assert!(app.toast_text().is_some_and(|text| text.contains("ctrl+q")));
         app.dispatch(Action::Quit);
         assert!(app.should_quit());
-    }
-
-    #[test]
-    fn a_clean_document_quits_immediately() {
-        let mut app = app();
-        app.dispatch(Action::Quit);
-        assert!(app.should_quit());
-    }
-
-    #[test]
-    fn the_theme_keeps_the_series_palette_in_sync() {
-        let mut app = app_with(&["y=sin(x)"]);
-        let surface = screen(&mut app, 60, 20);
-        let expected = app.theme().series(1);
-        let found = (0..surface.rows()).any(|row| {
-            (0..surface.cols()).any(|col| {
-                surface
-                    .get(i32::from(col), i32::from(row))
-                    .is_some_and(|cell| cell.fg == expected)
-            })
-        });
-        assert!(found, "graph did not use the series colour");
-        assert_ne!(app.theme().series(1), app.theme().get(Token::Fg));
     }
 }

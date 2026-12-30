@@ -1,5 +1,3 @@
-//! raw mode on Linux and Android, canonical input on other Unix systems
-
 use core::time::Duration;
 use std::io::{self, Write as _};
 use std::sync::Mutex;
@@ -172,7 +170,6 @@ pub(super) fn restore_after_panic() {
     }
 }
 
-/// the real terminal.
 #[derive(Debug)]
 pub struct SystemBackend {
     stdin_tty: bool,
@@ -187,7 +184,6 @@ impl Default for SystemBackend {
 }
 
 impl SystemBackend {
-    /// binds to the process's standard input and output.
     #[must_use]
     pub fn new() -> Self {
         // safety: isatty only inspects the descriptor.
@@ -201,7 +197,6 @@ impl SystemBackend {
         }
     }
 
-    /// returns `true` when standard input is a terminal.
     #[must_use]
     pub const fn stdin_is_tty(&self) -> bool {
         self.stdin_tty

@@ -1,20 +1,13 @@
-//! adaptive sampling with bounded work near discontinuities
-
 use crate::ast::Ast;
 use crate::eval::{Frame, eval};
 use crate::plot::raster::DotBuffer;
 use crate::plot::viewport::Projection;
 
-/// extra samples per dot column. Two samples reach the Nyquist limit for the
-/// braille grid while doubling worst-case cost.
 pub const OVERSAMPLE: u32 = 2;
 
-/// counters returned by a sampling pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SampleStats {
-    /// number of function evaluations, including midpoint probes.
     pub evaluations: usize,
-    /// number of segments actually stroked.
     pub segments: usize,
 }
 
@@ -93,10 +86,7 @@ impl Sampler<'_> {
     }
 }
 
-/// samples `y = f(x)` across the projected x range.
-///
-/// `ast` must already be bound to frame slots; `x_slot` receives each sample
-/// value. The result is drawn into `dots` using `series`.
+/// requires a bound AST; each sample writes its x coordinate to `x_slot`.
 #[must_use]
 pub fn sample_explicit(
     ast: &Ast,

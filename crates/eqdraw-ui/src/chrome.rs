@@ -1,9 +1,11 @@
-//! tabs, cards, prompts and overlays
+mod dialog;
+mod status;
+pub(crate) use dialog::{Dialog, accent};
+pub(crate) use status::help_button;
+pub use status::{angle_label, hint};
 
-use eqdraw_core::model::{
-    AngleMode, Document, ExprId, Expression, ExpressionKind, Flavour, LineWidth,
-};
-use eqdraw_core::plot::{Scene, Viewport, format_tick};
+use eqdraw_core::model::{Document, ExprId, Expression, ExpressionKind, Flavour, LineWidth};
+use eqdraw_core::plot::{Viewport, format_tick};
 use eqdraw_term::cell::{Attrs, Style};
 use eqdraw_term::color::ColorDepth;
 use eqdraw_term::width::str_width;
@@ -13,25 +15,18 @@ use crate::layout::Rect;
 use crate::theme::Token;
 use crate::widgets::{Align, Painter};
 
-/// state the inline expression editor needs.
 #[derive(Clone, Copy, Debug)]
 pub struct InputView<'a> {
-    /// current text.
     pub text: &'a str,
     /// caret position as a byte offset into `text`.
     pub caret: usize,
-    /// whether the editor has keyboard focus.
     pub focused: bool,
 }
 
-/// what a toast says and how it is coloured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
-    /// confirmation.
     Success,
-    /// warning.
     Warning,
-    /// failure.
     Error,
 }
 
@@ -45,53 +40,128 @@ impl ToastKind {
     }
 }
 
-/// draws the flat tab strip: one solid block per document, no rule below.
-pub fn tabs(painter: &mut Painter<'_>, layout: &crate::layout::Layout, document: &Document) {
-    let Some(area) = layout.tabs else {
-        return;
-    };
-    painter.fill(area, Token::BgBase);
-    if area.width < 8 || area.height == 0 {
-        return;
-    }
-    let button = save_button(area);
-    if let Some(button) = button {
-        painter.fill(button, Token::BgPanel);
-        painter.line(
-            button,
-            "save",
-            painter.style(Token::AccentInfo, Token::BgPanel),
-            Align::Centre,
-        );
-    }
-    let label = format!(" {} ", document.title);
-    let width = u16::try_from(str_width(&label, painter.mode())).unwrap_or(0);
-    let tab_width = width
-        .saturating_add(2)
-        .min(
-            area.width
-                .saturating_sub(if button.is_some() { 13 } else { 6 }),
-        )
-        .max(1);
-    let tab = Rect::new(area.x + 1, area.y, tab_width, 1);
-    painter.fill(tab, Token::BgPanel);
-    let rail = painter.styled(Token::AccentAuthor, Token::BgPanel, Attrs::NONE);
-    painter.rail(tab, rail);
-    let text_style = painter.styled(Token::Fg, Token::BgPanel, Attrs::BOLD);
-    painter.text(
-        i32::from(tab.x) + 2,
-        i32::from(area.y),
-        &label,
-        text_style,
-        i32::from(tab.width.saturating_sub(2)),
-    );
-    let plus = Rect::new(area.right().saturating_sub(4), area.y, 3, 1);
-    painter.fill(plus, Token::BgPanel);
-    let plus_style = painter.style(Token::FgMuted, Token::BgPanel);
-    painter.line(plus, "+", plus_style, Align::Centre);
+#[derive(Clone, Copy)]
+pub(crate) struct TabLabel<'a> {
+    pub title: &'a str,
+    pub dirty: bool,
 }
 
-/// draws expression cards and, only when nonblank, the new draft.
+pub fn tabs(painter: &mut Painter<'_>, layout: &crate::layout::Layout, document: &Document) {
+    toolbar(
+        painter,
+        layout,
+        &[TabLabel {
+            title: &document.title,
+            dirty: false,
+        }],
+        0,
+    );
+}
+
+pub(crate) fn file_tab_slots(
+    area: Rect,
+    count: usize,
+    active: usize,
+) -> impl Iterator<Item = (usize, Rect)> {
+    let end = settings_button(area)
+        .or_else(|| save_button(area))
+        .or_else(|| new_button(area))
+        .map_or(area.right(), |button| button.x.saturating_sub(2));
+    let available = end.saturating_sub(area.x.saturating_add(1));
+    let shown = count.min(usize::from(available / 11).max(1));
+    let shown_width = u16::try_from(shown).unwrap_or(u16::MAX);
+    let slot = available.checked_div(shown_width).unwrap_or(0).clamp(1, 24);
+    let start = active.saturating_add(1).saturating_sub(shown);
+    (start..start + shown)
+        .zip(0..shown_width)
+        .map(move |(index, i)| {
+            let x = area
+                .x
+                .saturating_add(1)
+                .saturating_add(i.saturating_mul(slot));
+            (index, Rect::new(x, area.y, slot.saturating_sub(1), 1))
+        })
+}
+
+pub(crate) fn toolbar(
+    painter: &mut Painter<'_>,
+    layout: &crate::layout::Layout,
+    tabs: &[TabLabel<'_>],
+    active: usize,
+) {
+    let Some(area) = layout.tabs else { return };
+    painter.fill(area, Token::BgBase);
+    let Some(add) = new_button(area) else { return };
+    let dirty = tabs.get(active).is_some_and(|tab| tab.dirty);
+    for (rect, label, color) in [
+        (Some(add), "+ tab", Token::AccentInfo),
+        (
+            save_button(area),
+            "save",
+            if dirty {
+                Token::AccentInfo
+            } else {
+                Token::FgMuted
+            },
+        ),
+        (settings_button(area), "settings", Token::FgMuted),
+    ] {
+        if let Some(rect) = rect {
+            painter.fill(rect, Token::BgPanel);
+            painter.line(
+                rect,
+                label,
+                painter.style(color, Token::BgPanel),
+                Align::Centre,
+            );
+        }
+    }
+    for (index, rect) in file_tab_slots(area, tabs.len(), active) {
+        let Some(tab) = tabs.get(index) else {
+            continue;
+        };
+        let marker = u16::from(tab.dirty);
+        let limit = rect.width.saturating_sub(2 + marker);
+        if limit == 0 {
+            continue;
+        }
+        let alternate;
+        let title = if tabs.len() > 1 && tab.title == "Untitled graph" {
+            alternate = format!("New {}", index + 1);
+            &alternate
+        } else {
+            tab.title
+        };
+        let title = crate::widgets::clip(
+            title,
+            limit,
+            painter.mode(),
+            painter.ascii() || painter.mode() == eqdraw_term::width::WidthMode::Wide,
+        );
+        let (fg, bg, attrs) = if active == index {
+            (Token::Fg, Token::BgElevated, Attrs::BOLD)
+        } else {
+            (Token::FgMuted, Token::BgPanel, Attrs::NONE)
+        };
+        painter.fill(rect, bg);
+        let end = painter.text(
+            i32::from(rect.x + 1),
+            i32::from(rect.y),
+            &title,
+            painter.styled(fg, bg, attrs),
+            i32::from(limit),
+        );
+        if tab.dirty {
+            painter.put(
+                end,
+                i32::from(rect.y),
+                '*',
+                accent(painter, Token::Warn, bg, Attrs::BOLD),
+            );
+        }
+    }
+}
+
 pub fn list(
     painter: &mut Painter<'_>,
     area: Rect,
@@ -105,7 +175,7 @@ pub fn list(
         area,
         document,
         selected,
-        editing,
+        (editing, false),
         view,
         &Sliders::default(),
     );
@@ -116,7 +186,7 @@ pub(crate) fn list_with_sliders(
     area: Rect,
     document: &Document,
     selected: usize,
-    editing: Option<ExprId>,
+    editor: (Option<ExprId>, bool),
     view: &InputView<'_>,
     sliders: &Sliders,
 ) {
@@ -124,20 +194,26 @@ pub(crate) fn list_with_sliders(
         return;
     }
     painter.fill(area, Token::BgBase);
-    let draft = editing.is_none() && !view.text.trim().is_empty();
+    let (editing, blank_draft) = editor;
+    let draft = editing.is_none() && (blank_draft || !view.text.trim().is_empty());
     walk_cards(area, document, selected, draft, |index, card| {
         if let Some(expression) = document.expressions.get(index) {
             let inline = (editing == Some(expression.id)).then_some(view);
             let focused = index == selected && !(view.focused && editing.is_none());
-            let owner = crate::theme::colour_owner(document, expression);
-            draw_card(painter, card, expression, owner, focused, inline, sliders);
+            draw_card(
+                painter, card, expression, document, focused, inline, sliders,
+            );
         } else if draft && index == document.expressions.len() {
             draw_input_card(painter, card, view);
         } else {
             let style = painter.style(Token::FgDim, Token::BgBase);
             painter.line(
                 card.take_rows(1),
-                "  + type an expression",
+                if document.settings.coordinates == eqdraw_core::model::Coordinates::Polar {
+                    "  + r = f(theta)"
+                } else {
+                    "  + type an expression"
+                },
                 style,
                 Align::Left,
             );
@@ -165,6 +241,7 @@ fn compact(expression: &Expression) -> bool {
             expression.kind,
             ExpressionKind::Explicit
                 | ExpressionKind::Implicit
+                | ExpressionKind::Polar { .. }
                 | ExpressionKind::Definition { .. }
                 | ExpressionKind::Point
                 | ExpressionKind::Segment
@@ -264,7 +341,6 @@ fn walk_cards(
     }
 }
 
-/// the card at `row`, or the list length for free space below the last card.
 #[must_use]
 pub fn card_at(area: Rect, document: &Document, selected: usize, row: u16) -> Option<usize> {
     card_at_with_draft(area, document, selected, row, false)
@@ -293,7 +369,7 @@ fn draw_card(
     painter: &mut Painter<'_>,
     card: Rect,
     expression: &Expression,
-    owner: &Expression,
+    document: &Document,
     focused: bool,
     inline: Option<&InputView<'_>>,
     sliders: &Sliders,
@@ -303,7 +379,10 @@ fn draw_card(
     } else {
         Token::BgPanel
     };
+    let owner = crate::theme::colour_owner(document, expression);
+    let mismatch = expression.coordinate_error(document.settings.coordinates);
     let rail = match expression.error {
+        None if mismatch.is_some() => painter.style(Token::Warn, background),
         Some(_) => painter.style(Token::Error, background),
         None if !owner.kind.takes_slot() => painter.style(Token::FgDim, background),
         None => painter.expression_style(owner, background),
@@ -359,7 +438,7 @@ fn draw_card(
             Align::Right,
         );
     } else {
-        let source_style = if !expression.visible {
+        let source_style = if !expression.visible || mismatch.is_some() {
             painter.styled(Token::FgDim, background, Attrs::NONE)
         } else if expression.error.is_some() {
             painter.styled(Token::Fg, background, Attrs::UNDERLINE)
@@ -376,6 +455,9 @@ fn draw_card(
                 kind_glyph(&expression.kind),
                 glyph_style,
             );
+        }
+        if mismatch.is_some() {
+            painter.put(i32::from(card.x) + 1, i32::from(card.y), '!', rail);
         }
         let source = display_source(expression);
         painter.text(
@@ -532,9 +614,9 @@ fn draw_slider(
         .copied()
         .unwrap_or(initial);
     let state = if sliders.playing(expression.id) {
-        "▮▮"
+        "‖"
     } else {
-        "▶"
+        "▸"
     };
     let left = i32::from(card.x) + 2;
     let top = i32::from(card.y);
@@ -567,7 +649,7 @@ fn draw_slider(
             inactive
         };
         let ch = if f64::from(i) == position {
-            '●'
+            '•'
         } else {
             '·'
         };
@@ -575,7 +657,6 @@ fn draw_slider(
     }
 }
 
-/// the one-cell glyph that names an expression kind.
 #[must_use]
 pub fn kind_glyph(kind: &ExpressionKind) -> char {
     match kind {
@@ -605,13 +686,14 @@ fn analysis(expression: &Expression) -> (String, String, Token) {
         | ExpressionKind::Point
         | ExpressionKind::Segment
         | ExpressionKind::Note
+        | ExpressionKind::Polar { .. }
         | ExpressionKind::Slider { .. } => (String::new(), String::new(), Token::Fg),
         ExpressionKind::Inequality { strict, .. } => (
             String::from("region"),
             String::from(if *strict { "strict" } else { "inclusive" }),
             Token::Fg,
         ),
-        ExpressionKind::Parametric { .. } | ExpressionKind::Polar { .. } => (
+        ExpressionKind::Parametric { .. } => (
             String::from("curve"),
             String::from("not plotted yet"),
             Token::Warn,
@@ -753,76 +835,6 @@ fn char_count(text: &str, byte_offset: usize) -> usize {
     count
 }
 
-/// the angle unit, abbreviated.
-#[must_use]
-pub fn angle_label(angle: AngleMode) -> &'static str {
-    match angle {
-        AngleMode::Radians => "RAD",
-        AngleMode::Degrees => "DEG",
-    }
-}
-
-/// show fitted bounds, theme and help
-pub fn hint(painter: &mut Painter<'_>, area: Rect, document: &Document, graph: Rect) {
-    painter.fill(area, Token::BgBase);
-    let viewport = Scene::projection_with_aspect(
-        document.viewport,
-        graph.width,
-        graph.height,
-        painter.cell_aspect,
-    )
-    .map_or(document.viewport, |projection| projection.vp);
-    let left = format!(
-        "{} · x∈[{}, {}] · y∈[{}, {}] · {}",
-        angle_label(document.settings.angle),
-        format_bound(viewport.x_min),
-        format_bound(viewport.x_max),
-        format_bound(viewport.y_min),
-        format_bound(viewport.y_max),
-        document.settings.theme.as_str(),
-    );
-    let style = painter.style(Token::FgMuted, Token::BgBase);
-    let right = "? help";
-    let right_width = u16::try_from(str_width(right, painter.mode())).unwrap_or(0);
-    let text_width = area.width.saturating_sub(right_width + 2);
-    painter.line(
-        Rect::new(area.x, area.y, text_width, 1),
-        &left,
-        style,
-        Align::Left,
-    );
-    let right_style = painter.style(Token::FgDim, Token::BgBase);
-    painter.line(
-        Rect::new(
-            area.right().saturating_sub(right_width + 1),
-            area.y,
-            right_width,
-            1,
-        ),
-        right,
-        right_style,
-        Align::Right,
-    );
-}
-
-fn format_bound(value: f64) -> String {
-    if !value.is_finite() {
-        return String::from("?");
-    }
-    let mut text = format!("{value:.3}");
-    while text.ends_with('0') {
-        text.pop();
-    }
-    if text.ends_with('.') {
-        text.pop();
-    }
-    if text == "-0" {
-        text = String::from("0");
-    }
-    text
-}
-
-/// draw a notification in the bottom-right corner.
 pub fn toast(painter: &mut Painter<'_>, area: Rect, text: &str, kind: ToastKind) {
     if area.is_empty() {
         return;
@@ -847,23 +859,24 @@ pub fn toast(painter: &mut Painter<'_>, area: Rect, text: &str, kind: ToastKind)
     );
 }
 
-pub(crate) fn save_button(tabs: Rect) -> Option<Rect> {
-    (tabs.width >= 28).then(|| Rect::new(tabs.right() - 11, tabs.y, 6, 1))
+pub(crate) fn new_button(tabs: Rect) -> Option<Rect> {
+    let width = 7;
+    (tabs.width >= 10 && !tabs.is_empty())
+        .then(|| Rect::new(tabs.right() - 1 - width, tabs.y, width, 1))
 }
 
-pub(crate) fn save_layout(screen: Rect) -> (Rect, Rect, Rect) {
-    let width = screen.width.saturating_sub(2).min(58);
-    let height = screen.height.min(8);
-    let area = Rect::new(
-        screen.x + (screen.width - width) / 2,
-        screen.y + (screen.height - height) / 2,
-        width,
-        height,
-    );
-    let y = area.bottom().saturating_sub(2);
-    let cancel = Rect::new(area.x + 1, y, 8, 1);
-    let save = Rect::new(area.right().saturating_sub(10), y, 9, 1);
-    (area, cancel, save)
+pub(crate) fn save_button(tabs: Rect) -> Option<Rect> {
+    let add = new_button(tabs)?;
+    (tabs.width >= 28).then(|| Rect::new(add.x - 7, tabs.y, 6, 1))
+}
+
+pub(crate) fn settings_button(tabs: Rect) -> Option<Rect> {
+    let save = save_button(tabs)?;
+    (tabs.width >= 40).then(|| Rect::new(save.x - 11, tabs.y, 10, 1))
+}
+
+pub(crate) fn save_layout(screen: Rect, has_message: bool) -> Dialog {
+    Dialog::new(screen, 8 + u16::from(has_message))
 }
 
 pub(crate) fn save_dialog(
@@ -876,24 +889,23 @@ pub(crate) fn save_dialog(
     if screen.width < 20 || screen.height < 8 {
         return;
     }
-    let (area, cancel, save) = save_layout(screen);
-    painter.fill(area, Token::BgPanel);
-    let title = area.take_rows(1);
-    painter.fill(title, Token::BgElevated);
-    painter.rail(title, painter.style(Token::AccentInfo, Token::BgElevated));
+    let dialog = save_layout(screen, message.is_some());
+    let top = dialog.body_y();
+    dialog.panel(
+        painter,
+        if overwrite {
+            "confirm overwrite"
+        } else {
+            "save as"
+        },
+    );
+    let field = dialog.row(top + 1);
     painter.line(
-        Rect::new(title.x + 2, title.y, title.width - 2, 1),
-        "save as",
-        painter.styled(Token::Fg, Token::BgElevated, Attrs::BOLD),
+        dialog.row(top),
+        "File name or path",
+        painter.styled(Token::Fg, Token::BgPanel, Attrs::BOLD),
         Align::Left,
     );
-    painter.line(
-        title,
-        "esc  ",
-        painter.style(Token::FgMuted, Token::BgElevated),
-        Align::Right,
-    );
-    let field = Rect::new(area.x + 1, area.y + 2, area.width - 2, 1);
     painter.fill(field, Token::BgWell);
     draw_editable_line(
         painter,
@@ -905,122 +917,136 @@ pub(crate) fn save_dialog(
         None,
         painter.style(Token::Fg, Token::BgWell),
     );
-    let hint = if area.width >= 40 {
-        "file name or path · default: .eqd"
-    } else {
-        "name [.eqd]"
-    };
-    let color = if message.is_some() {
-        Token::Warn
-    } else {
-        Token::FgMuted
-    };
-    painter.line(
-        Rect::new(field.x, area.y + 4, field.width, 1),
-        message.unwrap_or(hint),
-        painter.style(color, Token::BgPanel),
-        Align::Left,
-    );
-    painter.fill(cancel, Token::BgElevated);
-    painter.line(
-        cancel,
-        "cancel",
-        painter.style(Token::FgMuted, Token::BgElevated),
-        Align::Centre,
-    );
-    let accent = if overwrite {
-        Token::Warn
-    } else {
-        Token::AccentInfo
-    };
-    painter.fill(save, accent);
-    painter.line(
-        save,
-        if overwrite { "overwrite" } else { "save" },
-        painter.styled(Token::BgBase, accent, Attrs::BOLD),
-        Align::Centre,
-    );
-}
-
-/// draws the help overlay as a flat panel with a raised title block.
-pub fn help(painter: &mut Painter<'_>, screen: Rect) {
-    if screen.width < 30 || screen.height < 10 {
-        return;
-    }
-    let body = [
-        "graph, list and editor",
-        "  tab / shift+tab    cycle focus",
-        "  up / down          select expression",
-        "  enter              edit selected, or add",
-        "  space              hide curve / play slider",
-        "  c / C              next / previous colour",
-        "  left / right       step slider",
-        "  [ / ]              slower / faster",
-        "  m                  playback mode",
-        "",
-        "view",
-        "  ctrl + / -         zoom in / out",
-        "  ctrl + arrows      pan",
-        "  ctrl+0             reset view",
-        "",
-        "document",
-        "  ctrl+z / ctrl+y    undo / redo",
-        "  ctrl+c / ctrl+x    copy / cut",
-        "  ctrl+v             paste",
-        "  ctrl+s / f2        save / save as",
-        "  ctrl+q             quit",
-    ];
-    let width = (screen.width * 4 / 5).clamp(30, screen.width);
-    let wanted = u16::try_from(body.len()).unwrap_or(0).saturating_add(3);
-    let height = wanted.clamp(10, screen.height);
-    let area = Rect::new(
-        screen.x + (screen.width - width) / 2,
-        screen.y + (screen.height - height) / 2,
-        width,
-        height,
-    );
-    painter.fill(area, Token::BgPanel);
-
-    let title_bar = area.take_rows(1);
-    painter.fill(title_bar, Token::BgElevated);
-    let rail = painter.style(Token::AccentInfo, Token::BgElevated);
-    painter.rail(title_bar, rail);
-    let title = painter.styled(Token::Fg, Token::BgElevated, Attrs::BOLD);
-    painter.text(
-        i32::from(title_bar.x) + 2,
-        i32::from(title_bar.y),
-        "help",
-        title,
-        i32::from(title_bar.width.saturating_sub(12)),
-    );
-    let footer = painter.style(Token::FgDim, Token::BgElevated);
-    painter.line(
-        Rect::new(
-            title_bar.x,
-            title_bar.y,
-            title_bar.width.saturating_sub(2),
-            1,
-        ),
-        "esc close",
-        footer,
-        Align::Right,
-    );
-
-    let style = painter.style(Token::FgMuted, Token::BgPanel);
-    let accent = painter.style(Token::AccentInfo, Token::BgPanel);
-    for (row, line) in (i32::from(area.y) + 2..i32::from(area.bottom())).zip(body) {
-        let is_heading = !line.starts_with(' ') && !line.is_empty();
-        painter.text(
-            i32::from(area.x) + 3,
-            row,
-            line,
-            if is_heading { accent } else { style },
-            i32::from(area.width) - 6,
+    if let Some(message) = message {
+        painter.line(
+            dialog.row(field.y + 1),
+            message,
+            accent(painter, Token::Warn, Token::BgPanel, Attrs::BOLD),
+            Align::Left,
         );
     }
+    let primary = if !overwrite {
+        "save"
+    } else if dialog.primary.width < 9 {
+        "replace"
+    } else {
+        "overwrite"
+    };
+    dialog.actions(
+        painter,
+        primary,
+        if overwrite {
+            Token::Warn
+        } else {
+            Token::AccentInfo
+        },
+    );
 }
 
-/// settings summary used by tests and the `:set` overlay later.
+const SHORTCUTS: &[(&str, &str, &str, &str)] = &[
+    ("", "graph, list and editor", "", "editor"),
+    ("tab / shift+tab", "cycle focus", "tab", "focus"),
+    ("↑ ↓", "select expression", "↑ ↓", "select"),
+    ("enter", "edit selected, or add", "enter", "edit/add"),
+    ("space", "hide curve / play slider", "space", "hide/play"),
+    ("c / C", "next / previous colour", "c / C", "colour"),
+    ("← →", "step slider", "← →", "slider"),
+    ("[ / ]", "slower / faster", "[ / ]", "speed"),
+    ("m", "playback mode", "m", "play mode"),
+    ("", "view", "", "view"),
+    ("f3 / ctrl+p", "settings", "f3", "settings"),
+    ("ctrl + / -", "zoom in / out", "^+ / ^-", "zoom"),
+    ("ctrl + ←↑↓→", "pan", "^←↑↓→", "pan"),
+    ("ctrl+0", "reset view", "ctrl+0", "reset"),
+    ("", "document", "", "document"),
+    ("ctrl+z / ctrl+y", "undo / redo", "^z / ^y", "undo/redo"),
+    ("ctrl+c / ctrl+x", "copy / cut", "^c / ^x", "copy/cut"),
+    ("ctrl+v", "paste", "ctrl+v", "paste"),
+    ("ctrl+s / f2", "save / save as", "^s / f2", "save/as"),
+    (
+        "ctrl+t / ctrl+w",
+        "new / close tab",
+        "^t / ^w",
+        "new/close tab",
+    ),
+    (
+        "ctrl+b / ctrl+f",
+        "previous / next tab",
+        "^b / ^f",
+        "switch tab",
+    ),
+    ("ctrl+q", "quit", "ctrl+q", "quit"),
+];
+
+pub(crate) fn help_layout(screen: Rect) -> (Dialog, usize) {
+    let full_height = SHORTCUTS.len() as u16 + 6;
+    let dialog = Dialog::new(screen, full_height);
+    let max = if dialog.area.height == full_height {
+        0
+    } else {
+        SHORTCUTS
+            .len()
+            .saturating_sub(usize::from(dialog.area.height.saturating_sub(5)))
+    };
+    (dialog, max)
+}
+
+pub fn help(painter: &mut Painter<'_>, screen: Rect) {
+    help_at(painter, screen, 0);
+}
+
+pub(crate) fn help_at(painter: &mut Painter<'_>, screen: Rect, offset: usize) {
+    let (dialog, max) = help_layout(screen);
+    let area = dialog.area;
+    if area.width < 20 || area.height < 4 {
+        return;
+    }
+    dialog.panel(painter, "help");
+    let offset = offset.min(max);
+    let keys = painter.styled(Token::Fg, Token::BgPanel, Attrs::BOLD);
+    let text = painter.style(Token::Fg, Token::BgPanel);
+    let quiet = painter.style(Token::FgMuted, Token::BgPanel);
+    let heading = accent(painter, Token::AccentInfo, Token::BgPanel, Attrs::BOLD);
+    let footer = dialog.primary.y + u16::from(max == 0);
+    let start = dialog.body_y();
+    let mut y = start;
+    for &(key, description, short_key, short_description) in &SHORTCUTS[offset..] {
+        if max == 0 && key.is_empty() && y > start {
+            y += 1;
+        }
+        if y >= footer {
+            break;
+        }
+        let row = dialog.row(y);
+        y += 1;
+        let (key, description, width) = match row.width {
+            43.. => (key, description, 19),
+            40.. => (key, description, 16),
+            26.. => (key, short_description, 16),
+            _ => (short_key, short_description, 8),
+        };
+        if key.is_empty() {
+            painter.line(row, description, heading, Align::Left);
+        } else {
+            painter.line(row.take_cols(width - 1), key, keys, Align::Left);
+            painter.line(
+                Rect::new(row.x + width, row.y, row.width - width, 1),
+                description,
+                text,
+                Align::Left,
+            );
+        }
+    }
+    if max > 0 {
+        let row = dialog.row(dialog.primary.y);
+        let hint = format!("↑↓ scroll  {}/{}", offset + 1, max + 1);
+        painter.line(row, &hint, quiet, Align::Right);
+        if row.width >= 28 {
+            painter.line(row, "Esc close", quiet, Align::Left);
+        }
+    }
+}
+
 #[must_use]
 pub fn settings_line(flavour: Flavour, width: LineWidth, viewport: Viewport) -> String {
     format!(
@@ -1082,7 +1108,7 @@ mod tests {
         let text = text(&surface);
         assert!(text.contains("New graph"));
         assert!(text.contains('+'));
-        assert!(text.contains('▍'));
+        assert!(!text.contains('▍'));
     }
 
     fn view(text: &str, caret: usize, focused: bool) -> InputView<'_> {
@@ -1180,7 +1206,7 @@ mod tests {
         assert!(text.contains("y=sin(x)"));
         assert!(!text.contains("curve"));
         assert!(!text.contains("slider"));
-        assert!(text.contains('▶'));
+        assert!(text.contains('▸'));
         assert!(text.contains('┃'));
     }
 
@@ -1207,7 +1233,7 @@ mod tests {
                 "at {x},{y}"
             );
         }
-        assert!(surface.row_text(2).contains(" ┃  ▶ ·"));
+        assert!(surface.row_text(2).contains(" ┃  ▸ ·"));
         assert!(!surface.row_text(7).contains('▸'));
     }
 
@@ -1359,9 +1385,35 @@ mod tests {
         );
         let row = surface.row_text(0);
         assert!(row.contains("RAD"));
-        assert!(row.contains("mocha"));
+        assert!(row.contains("Cartesian"));
+        assert!(!row.contains("mocha"));
         assert!(row.contains("help"));
-        assert!(row.contains("y∈[-6.667, 6.667]"), "{row:?}");
+        assert!(row.contains("y [-6.67, 6.67]"), "{row:?}");
+    }
+
+    #[test]
+    fn compact_status_keeps_whole_ranges_or_hides_them_together() {
+        for width in [20, 35, 60, 100] {
+            let mut surface = surface(width, 1);
+            let mut painter = Painter::new(&mut surface, theme(), WidthMode::Auto, true);
+            let mut doc = document();
+            doc.settings.coordinates = eqdraw_core::model::Coordinates::Polar;
+            doc.settings.angle = AngleMode::Degrees;
+            let area = crate::layout::Rect::new(0, 0, width, 1);
+            hint(
+                &mut painter,
+                area,
+                &doc,
+                crate::layout::Rect::new(0, 0, 60, 20),
+            );
+            let row = surface.row_text(0);
+            assert!(
+                row.contains("Polar") && row.contains("DEG") && row.contains('?'),
+                "{row}"
+            );
+            assert_eq!(row.contains("x ["), row.contains("y ["), "{row}");
+            assert_eq!(row.matches('[').count(), row.matches(']').count(), "{row}");
+        }
     }
 
     #[test]
@@ -1496,7 +1548,7 @@ mod tests {
             crate::layout::Rect::new(0, 0, 60, 20),
         );
         let hint_cell = surface.get(0, 0).expect("hint cell");
-        assert_eq!(hint_cell.bg, theme().get(Token::BgBase));
+        assert_eq!(hint_cell.bg, theme().get(Token::BgPanel));
     }
 
     #[test]

@@ -89,7 +89,7 @@ impl Field<'_> {
                     }
                     *slot = a.0;
                 }
-                Range::scalar((f.func)(values))
+                Range::scalar(self.frame.call(f, values))
             }
             _ => return None,
         };

@@ -14,8 +14,8 @@ use eqdraw_core::plot::Viewport;
 use eqdraw_term::color::ColorDepth as TermDepth;
 use eqdraw_term::os::Backend;
 use eqdraw_term::{Caps, Size, SystemBackend, Terminal};
-use eqdraw_ui::App;
 use eqdraw_ui::theme::Theme;
+use eqdraw_ui::{App, config};
 
 use crate::cli::{Args, ThemeChoice};
 
@@ -84,30 +84,30 @@ fn run(args: Args) -> Result<(), Failure> {
     let stdout_tty = io::stdout().is_terminal();
     let stdin_tty = io::stdin().is_terminal();
     let caps = Caps::detect(|name| env::var(name).ok(), stdout_tty);
-    let from_file = args.file.is_some();
-
     let mut document = load_document(&args)?;
-
-    let flavour = resolve_flavour(&args, &document, from_file);
-    let depth = resolve_depth(&args, caps);
-    let ascii = args.ascii || (stdout_tty && !caps.unicode);
-    let mode = args.width_mode.unwrap_or_default();
-
-    document.settings.theme = flavour;
-    document.settings.theme_auto = match args.theme {
-        Some(ThemeChoice::Auto) => true,
-        Some(ThemeChoice::Flavour(_)) => false,
-        None => !from_file || document.settings.theme_auto,
-    };
-    document.settings.color_depth = core_depth(depth);
-
     let dumb = env::var("TERM").is_ok_and(|term| term == "dumb");
     if !stdout_tty || !stdin_tty || dumb {
         return Err(Failure::terminal(
             "eqdraw needs an interactive terminal; run it without a pipe or redirection",
         ));
     }
-    run_interactive(&args, document, caps, flavour, depth, ascii, mode)
+    let mut warning = None;
+    let mut color_theme = config::ColorTheme::Auto;
+    if let Some(path) = config::path() {
+        match config::load(&path) {
+            Ok(theme) => color_theme = theme,
+            Err(error) => warning = Some(format!("settings.json: {error}")),
+        }
+    }
+    if let Some(coordinates) = args.coordinates {
+        document.settings.coordinates = coordinates;
+    }
+    add_queries(&mut document, &args.queries)?;
+    let flavour = resolve_flavour(&args, color_theme);
+    let depth = resolve_depth(&args, caps);
+    let ascii = args.ascii || (stdout_tty && !caps.unicode);
+
+    run_interactive(&args, document, caps, flavour, depth, ascii, warning)
 }
 
 fn load_document(args: &Args) -> Result<Document, Failure> {
@@ -138,8 +138,13 @@ fn load_document(args: &Args) -> Result<Document, Failure> {
         None => Document::default(),
     };
 
+    apply_bounds(&mut document, args)?;
+    Ok(document)
+}
+
+fn add_queries(document: &mut Document, queries: &[String]) -> Result<(), Failure> {
     let first_query = document.expressions.len();
-    for query in &args.queries {
+    for query in queries {
         if document.add(query.clone()).is_none() {
             return Err(Failure::usage(format!(
                 "cannot add `{query}`: the document is full"
@@ -147,10 +152,16 @@ fn load_document(args: &Args) -> Result<Document, Failure> {
         }
     }
     for index in first_query..document.expressions.len() {
-        document.add_missing_sliders(document.expressions[index].id);
+        let expr = &document.expressions[index];
+        if let Some(reason) = expr.coordinate_error(document.settings.coordinates) {
+            return Err(Failure::usage(format!(
+                "{}: {reason} (see --coordinates)",
+                expr.source
+            )));
+        }
+        document.add_missing_sliders(expr.id);
     }
-    apply_bounds(&mut document, args)?;
-    Ok(document)
+    Ok(())
 }
 
 fn apply_bounds(document: &mut Document, args: &Args) -> Result<(), Failure> {
@@ -171,15 +182,17 @@ fn apply_bounds(document: &mut Document, args: &Args) -> Result<(), Failure> {
     Ok(())
 }
 
-fn resolve_flavour(args: &Args, document: &Document, from_file: bool) -> Flavour {
+fn resolve_flavour(args: &Args, theme: config::ColorTheme) -> Flavour {
     match args.theme {
         Some(ThemeChoice::Flavour(flavour)) => flavour,
         Some(ThemeChoice::Auto) => detect_flavour(),
-        None if from_file && !document.settings.theme_auto => document.settings.theme,
-        None => env::var("EQDRAW_THEME")
-            .ok()
-            .and_then(|name| Flavour::parse(&name))
-            .unwrap_or_else(detect_flavour),
+        None => match theme {
+            config::ColorTheme::Fixed(flavour) => flavour,
+            config::ColorTheme::Auto => env::var("EQDRAW_THEME")
+                .ok()
+                .and_then(|name| Flavour::parse(&name))
+                .unwrap_or_else(detect_flavour),
+        },
     }
 }
 
@@ -207,15 +220,6 @@ fn resolve_depth(args: &Args, caps: Caps) -> TermDepth {
         return TermDepth::Mono;
     }
     caps.color_depth()
-}
-
-fn core_depth(depth: TermDepth) -> CoreDepth {
-    match depth {
-        TermDepth::Mono => CoreDepth::Mono,
-        TermDepth::Ansi16 => CoreDepth::Ansi16,
-        TermDepth::Ansi256 => CoreDepth::Ansi256,
-        TermDepth::Truecolor => CoreDepth::Truecolor,
-    }
 }
 
 fn term_depth(depth: CoreDepth) -> Option<TermDepth> {
@@ -280,7 +284,7 @@ fn run_interactive(
     flavour: Flavour,
     depth: TermDepth,
     ascii: bool,
-    mode: eqdraw_term::width::WidthMode,
+    warning: Option<String>,
 ) -> Result<(), Failure> {
     let mut caps = caps;
     apply_depth(&mut caps, depth);
@@ -305,7 +309,13 @@ fn run_interactive(
 
     install_panic_hook();
 
-    let mut app = App::new(document, Theme::new(flavour, depth), ascii, mode);
+    let mut app = App::new(
+        document,
+        Theme::new(flavour, depth),
+        ascii,
+        args.width_mode.unwrap_or_default(),
+    );
+    app.configure_settings(config::path(), detect_flavour(), warning);
     if let Some(path) = &args.file {
         app.set_path(path.clone());
     }
@@ -382,12 +392,14 @@ fn install_panic_hook() {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    use super::{EXIT_IO, EXIT_TERMINAL, EXIT_USAGE, Failure};
-
     #[test]
-    fn failures_carry_their_exit_codes() {
-        assert_eq!(Failure::usage("bad").code, EXIT_USAGE);
-        assert_eq!(Failure::io("disk").code, EXIT_IO);
-        assert_eq!(Failure::terminal("tty").code, EXIT_TERMINAL);
+    fn queries_follow_the_selected_coordinates() {
+        let mut document = super::Document::default();
+        assert!(super::add_queries(&mut document, &["r=sin(theta)".into()]).is_err());
+        let mut document = super::Document::default();
+        let args = super::cli::parse(&["--coordinates=polar".into()]).unwrap();
+        document.settings.coordinates = args.coordinates.unwrap();
+        assert!(super::add_queries(&mut document, &["r=sin(theta)".into()]).is_ok());
+        assert!(super::add_queries(&mut document, &["y=sin(x)".into()]).is_err());
     }
 }

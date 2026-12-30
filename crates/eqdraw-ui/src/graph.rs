@@ -1,5 +1,3 @@
-//! cached graph rendering clipped to the canvas
-
 use crate::layout::Rect;
 use crate::theme::Token;
 use crate::widgets::Painter;
@@ -12,20 +10,14 @@ use eqdraw_core::plot::scene::Ink;
 mod cache;
 use cache::{CachedScene, GeometryKey};
 
-/// what the last graph pass drew.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GraphInfo {
-    /// tick step chosen on the x axis.
     pub x_step: Option<f64>,
-    /// tick step chosen on the y axis.
     pub y_step: Option<f64>,
-    /// number of curves sampled.
     pub curves: usize,
-    /// expressions whose kind is not sampled yet (parametric, polar).
     pub unsupported: usize,
 }
 
-/// reuses the graph paper and each curve's raster while its inputs are unchanged.
 #[derive(Debug, Default)]
 pub struct GraphCache {
     cached: Option<CachedScene>,
@@ -33,7 +25,6 @@ pub struct GraphCache {
 }
 
 impl GraphCache {
-    /// creates an empty cache.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -42,7 +33,6 @@ impl GraphCache {
         }
     }
 
-    /// draws the graph through the cache, rebuilding only on a miss.
     pub fn draw(
         &mut self,
         painter: &mut Painter<'_>,
@@ -52,7 +42,6 @@ impl GraphCache {
         self.draw_with(painter, area, document, true)
     }
 
-    /// draws the graph, optionally preserving the document viewport exactly.
     pub fn draw_with(
         &mut self,
         painter: &mut Painter<'_>,
@@ -102,20 +91,16 @@ impl GraphCache {
         cached.info
     }
 
-    /// number of scenes built so far; cache hits do not increment it.
     #[must_use]
     pub const fn builds(&self) -> usize {
         self.builds
     }
 }
 
-/// draws the graph for `document` into `area`, fitting the viewport to square
-/// dots.
 pub fn draw(painter: &mut Painter<'_>, area: Rect, document: &Document) -> GraphInfo {
     draw_with(painter, area, document, true)
 }
 
-/// draws the graph without a cache, optionally preserving the viewport.
 pub fn draw_with(
     painter: &mut Painter<'_>,
     area: Rect,
@@ -132,6 +117,9 @@ fn blit(painter: &mut Painter<'_>, area: Rect, scene: &Scene, document: &Documen
             *style = painter.expression_style(expression, Token::BgBase);
         }
     }
+    let major = painter.ink_style(Ink::GridMajor, Token::BgBase);
+    let dots = painter.ink_style(Ink::GridDot, Token::BgBase);
+    let axis = painter.ink_style(Ink::Axis, Token::BgBase);
     for row in 0..scene.grid.rows() {
         for col in 0..scene.grid.cols() {
             let Some(glyph) = scene.grid.get(i32::from(col), i32::from(row)) else {
@@ -142,12 +130,20 @@ fn blit(painter: &mut Painter<'_>, area: Rect, scene: &Scene, document: &Documen
             }
             let style = match glyph.ink {
                 Ink::Series(index) => styles.get(usize::from(index)).copied().unwrap_or(styles[0]),
+                Ink::GridMajor => major,
+                Ink::GridDot => dots,
+                Ink::Axis => axis,
                 ink => painter.ink_style(ink, Token::BgBase),
+            };
+            let ch = if painter.ascii() && matches!(glyph.ink, Ink::GridMajor | Ink::GridDot) {
+                '.'
+            } else {
+                glyph.ch
             };
             painter.put(
                 i32::from(area.x) + i32::from(col),
                 i32::from(area.y) + i32::from(row),
-                glyph.ch,
+                ch,
                 style,
             );
         }
@@ -209,11 +205,10 @@ mod tests {
         let document = document(&[]);
         let surface = render(&document, 60, 20, false);
         let text = all_text(&surface);
-        assert!(text.contains('·'), "dotted graph paper missing:\n{text}");
+        assert!(!text.contains(['─', '│', '┼', '·']));
         assert!(
             text.chars()
-                .any(|ch| ('\u{2800}'..='\u{28FF}').contains(&ch)),
-            "braille axes missing:\n{text}"
+                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
         );
         assert!(text.contains('0'), "tick labels should be drawn:\n{text}");
         assert!(
@@ -222,6 +217,16 @@ mod tests {
                 .any(|ch| matches!(ch, '┌' | '┐' | '└' | '┘' | '╭' | '╮' | '╰' | '╯')),
             "the canvas must not draw boxes:\n{text}"
         );
+    }
+
+    #[test]
+    fn ascii_grid_uses_only_dots() {
+        let mut doc = document(&[]);
+        doc.settings.axes = false;
+        doc.settings.labels = false;
+        let text = all_text(&render(&doc, 60, 20, true));
+        assert!(text.contains("..."));
+        assert!(text.chars().all(|ch| ch.is_whitespace() || ch == '.'));
     }
 
     #[test]
@@ -278,14 +283,20 @@ mod tests {
     }
 
     #[test]
-    fn an_uncompiled_kind_is_reported_as_unsupported() {
-        let document = document(&["r=sin(theta)"]);
+    fn polar_curves_are_sampled() {
+        let mut document = document(&["r=sin(theta)", "r=3*cos(4*θ)", "y=x", "r=x"]);
+        document.settings.coordinates = eqdraw_core::model::Coordinates::Polar;
         let mut surface = Surface::new(40, 12).expect("surface");
         let theme = Theme::new(Flavour::Mocha, ColorDepth::Truecolor);
         let mut painter = Painter::new(&mut surface, theme, WidthMode::Auto, false);
         let info = draw(&mut painter, Rect::new(0, 0, 40, 12), &document);
-        assert_eq!(info.unsupported, 1);
-        assert_eq!(info.curves, 0);
+        assert_eq!(info.unsupported, 0);
+        assert_eq!(info.curves, 2);
+        document.settings.coordinates = eqdraw_core::model::Coordinates::Cartesian;
+        assert_eq!(
+            draw(&mut painter, Rect::new(0, 0, 40, 12), &document).curves,
+            1
+        );
     }
 
     fn render_cached(
@@ -338,6 +349,20 @@ mod tests {
             assert!((width_px - height_px).abs() < 1e-9);
         }
         assert_eq!(cache.builds(), 2);
+    }
+
+    #[test]
+    fn changing_coordinates_and_angle_rebuilds_the_graph() {
+        let mut doc = document(&["y=sin(90)"]);
+        let mut cache = GraphCache::new();
+        let before = all_text(&render_cached(&mut cache, &doc, 80, 32));
+        doc.settings.angle = eqdraw_core::AngleMode::Degrees;
+        let degrees = all_text(&render_cached(&mut cache, &doc, 80, 32));
+        assert_ne!(before, degrees);
+        doc.settings.coordinates = eqdraw_core::model::Coordinates::Polar;
+        let polar = all_text(&render_cached(&mut cache, &doc, 80, 32));
+        assert_ne!(degrees, polar);
+        assert_eq!(cache.builds(), 3);
     }
 
     #[test]

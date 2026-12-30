@@ -1,18 +1,12 @@
-//! path resolution without environment access
-
 use std::path::{Path, PathBuf};
 
-/// resolved directories used by the application.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paths {
-    /// configuration directory, when one can be resolved.
     pub config_dir: Option<PathBuf>,
-    /// state directory, when one can be resolved.
     pub state_dir: Option<PathBuf>,
 }
 
 impl Paths {
-    /// builds paths from already-resolved directories.
     #[must_use]
     pub fn new(config_dir: Option<PathBuf>, state_dir: Option<PathBuf>) -> Self {
         Self {
@@ -50,13 +44,11 @@ impl Paths {
         }
     }
 
-    /// path of the autosaved session, when a state directory is available.
     #[must_use]
     pub fn session_path(&self) -> Option<PathBuf> {
         self.state_dir.as_ref().map(|dir| dir.join("session.eqd"))
     }
 
-    /// path of a named configuration file, when a config directory is available.
     #[must_use]
     pub fn config_file(&self, name: impl AsRef<Path>) -> Option<PathBuf> {
         self.config_dir.as_ref().map(|dir| dir.join(name))

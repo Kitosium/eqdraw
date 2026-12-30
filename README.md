@@ -1,68 +1,44 @@
-**eqdraw** is an interactive graphing calculator for the terminal, written in Rust.
+**eqdraw** is an interactive terminal graphing calculator written in Rust with no external dependencies. It plots Cartesian and polar curves, animates sliders, and keeps graphs in separate tabs.
 
 ![](https://raw.githubusercontent.com/Kitosium/eqdraw/main/screenshot/eqdraw.gif)
 
 ## ⚙️ Installation
 
-With Rust 1.88+ and Cargo, install the published release:
+Requires Rust 1.88+ and an interactive terminal.
 
-```bash
+```sh
 cargo install eqdraw
 ```
 
-For the latest source, including unreleased changes:
+## 🚀 Quick usage
 
-```bash
-cargo install --git https://github.com/Kitosium/eqdraw eqdraw
+```sh
+eqdraw graph.eqd
+eqdraw "y=sin(x)" "x^2+y^2=4"
+eqdraw --coordinates polar "r=3*cos(4*theta)"
 ```
 
-## 🚀 Quick Usage
-
-```bash
-eqdraw                       # start a new graph
-eqdraw graph.eqd             # open or create a document
-eqdraw "y=sin(x)" "y=cos(x)" # start with two curves
-```
-
-Type an expression and press **Enter**. Try each line as a separate card:
-
-```text
-a=0, [0; 2*pi]
-y=sin(x+a)
-x^2+y^2=4
-A(1; 2)
-B(a; -1)
-AB=(A, B)
-// Click play to move B
-```
+Try `eqdraw examples/riemann.eqd` for a left Riemann sum of `1 + x²/8` on `[0, 4]`. Select `n` and press `←` / `→` to change the number of rectangles.
 
 ## ⌨️ Controls
 
 | Key | Action |
-| :--- | :--- |
-| `Tab` / `Shift+Tab` | Switch between editor, list and graph |
-| `Enter` | Add or edit an expression |
-| `Space` | Play a slider or toggle a curve |
-| `[` / `]` | Slow down / speed up |
-| `m` | Cycle bounce, loop and once |
+| --- | --- |
+| `Enter` / `Tab` | Add or edit an expression / switch focus |
+| `Space` | Play a slider or show/hide the selected curve |
+| `Ctrl+T` / `Ctrl+W` | Open a blank tab / close the current tab |
+| `Ctrl+B` / `Ctrl+F` | Previous / next document tab |
 | `Page Up` / `Page Down` | Zoom in / out |
-| `Ctrl+S` / `F2` | Save / save as |
+| `Ctrl+S` / `F2` | Save / Save As (`.eqd`) |
+| `F3` / `Ctrl+P` | Settings |
 | `?` / `Ctrl+Q` | Help / quit |
 
-Saving without an extension adds `.eqd`. Other extensions work too: `eqdraw mygraph.plot` reads the same document format.
+Settings in **`.eqd`** apply to the active graph. The **`config`** tab saves the application theme to `settings.json` in the user config directory (`~/.config/eqdraw` by default on Unix; override with `EQDRAW_CONFIG_DIR`).
 
-## 🤝 Contributions
+## 🤝 Development
 
-Bug reports and pull requests are welcome. When [reporting a bug](https://github.com/Kitosium/eqdraw/issues/new), include your terminal, OS, and the expression that reproduces it.
-
-Before opening a pull request, run:
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+Run `cargo test --workspace`, `cargo fmt --all -- --check`, and `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## 📄 License
 
-[MIT](https://github.com/Kitosium/eqdraw/blob/main/LICENSE)
+[MIT](LICENSE).

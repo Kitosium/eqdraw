@@ -1,31 +1,17 @@
-//! terminal capability detection
-
 use crate::color::ColorDepth;
 
-/// what the terminal is believed to support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
-    /// any colour at all.
     pub color: bool,
-    /// 24-bit SGR colour.
     pub truecolor: bool,
-    /// xterm-256 palette.
     pub ansi256: bool,
-    /// braille and box-drawing glyphs render correctly.
     pub unicode: bool,
-    /// alternate screen buffer (`?1049`).
     pub alt_screen: bool,
-    /// bracketed paste (`?2004`).
     pub bracketed_paste: bool,
-    /// SGR mouse reporting (`?1006` + `?1002`).
     pub sgr_mouse: bool,
-    /// focus in/out reporting (`?1004`).
     pub focus_events: bool,
-    /// synchronised output (`?2026`).
     pub sync_output: bool,
-    /// OSC 52 clipboard writes.
     pub clipboard: bool,
-    /// OSC 8 hyperlinks.
     pub hyperlinks: bool,
 }
 
@@ -36,7 +22,6 @@ impl Default for Caps {
 }
 
 impl Caps {
-    /// the safe baseline: no escapes, ASCII only.
     #[must_use]
     pub const fn plain() -> Self {
         Self {
@@ -54,7 +39,6 @@ impl Caps {
         }
     }
 
-    /// everything a fully capable terminal supports.
     #[must_use]
     pub const fn full() -> Self {
         Self {
@@ -72,7 +56,6 @@ impl Caps {
         }
     }
 
-    /// detect capabilities from `lookup` and the output stream’s `is_tty` flag
     #[must_use]
     pub fn detect<F>(lookup: F, is_tty: bool) -> Self
     where
@@ -174,7 +157,6 @@ impl Caps {
         }
     }
 
-    /// the richest colour depth these capabilities allow.
     #[must_use]
     pub const fn color_depth(self) -> ColorDepth {
         if self.truecolor {
@@ -188,7 +170,6 @@ impl Caps {
         }
     }
 
-    /// forces one capability, returning `false` for an unknown name.
     pub fn set(&mut self, name: &str, value: bool) -> bool {
         match name {
             "color" | "colour" => {
@@ -219,7 +200,6 @@ impl Caps {
         true
     }
 
-    /// returns one capability by name, or `None` for an unknown name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<bool> {
         match name {

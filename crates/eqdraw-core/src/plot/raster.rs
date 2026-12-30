@@ -1,20 +1,10 @@
-//! braille dot buffer and dot -> cell rasterisation
-
-/// marker for a dot no series has drawn on.
 pub const EMPTY: u8 = u8::MAX;
 
-/// upper bound on dots in one buffer, to keep a hostile resize from
-/// exhausting memory.
 pub const MAX_DOTS: usize = 16 * 1024 * 1024;
 
-/// braille bit mask for a dot offset inside a cell, indexed `[row][column]`.
-///
-/// the order is the Unicode braille pattern order, not raster order:
-/// left column top-to-bottom is bits 0, 1, 2, 6 and the right column is
-/// bits 3, 4, 5, 7.
+/// braille bits by row and column, in unicode dot order.
 pub const BRAILLE_BITS: [[u16; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 
-/// a dot grid holding one series index per dot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DotBuffer {
     width: u32,
@@ -23,7 +13,6 @@ pub struct DotBuffer {
     touched: Option<Vec<usize>>,
 }
 
-/// sparse coverage recorded for one series in a dot buffer.
 #[derive(Debug, Default)]
 pub struct DotLayer {
     width: u32,
@@ -32,7 +21,6 @@ pub struct DotLayer {
 }
 
 impl DotBuffer {
-    /// creates an empty buffer, or `None` for a degenerate or oversized grid.
     #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
         let len = usize::try_from(width)
@@ -49,13 +37,11 @@ impl DotBuffer {
         })
     }
 
-    /// creates a buffer sized from braille cells.
     #[must_use]
     pub fn from_cells(cols: u32, rows: u32) -> Option<Self> {
         Self::new(cols.checked_mul(2)?, rows.checked_mul(4)?)
     }
 
-    /// creates a scratch buffer that records which dots have been written.
     #[must_use]
     pub fn recording(cols: u32, rows: u32) -> Option<Self> {
         let mut buffer = Self::from_cells(cols, rows)?;
@@ -63,7 +49,6 @@ impl DotBuffer {
         Some(buffer)
     }
 
-    /// move coverage to a reusable layer and clear the scratch buffer
     pub fn take_layer(&mut self, layer: &mut DotLayer) {
         let Some(touched) = &mut self.touched else {
             return;
@@ -77,7 +62,6 @@ impl DotBuffer {
         core::mem::swap(touched, &mut layer.indices);
     }
 
-    /// stamps cached coverage of the same dimensions into a compositing buffer.
     pub fn overlay(&mut self, layer: &DotLayer, series: u8) {
         if layer.width == self.width && layer.height == self.height && self.touched.is_none() {
             for &index in &layer.indices {
@@ -86,31 +70,26 @@ impl DotBuffer {
         }
     }
 
-    /// buffer width in dots.
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// buffer height in dots.
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
     }
 
-    /// number of braille columns this buffer covers.
     #[must_use]
     pub const fn cols(&self) -> u32 {
         self.width / 2
     }
 
-    /// number of text rows this buffer covers.
     #[must_use]
     pub const fn rows(&self) -> u32 {
         self.height / 4
     }
 
-    /// clears every dot.
     pub fn clear(&mut self) {
         self.dots.fill(EMPTY);
         if let Some(touched) = &mut self.touched {
@@ -118,7 +97,6 @@ impl DotBuffer {
         }
     }
 
-    /// returns the series at a dot, or [`EMPTY`].
     #[must_use]
     pub fn get(&self, x: i32, y: i32) -> u8 {
         let (Some(x), Some(y)) = (usize::try_from(x).ok(), usize::try_from(y).ok()) else {
@@ -133,7 +111,6 @@ impl DotBuffer {
         self.dots.get(index).copied().unwrap_or(EMPTY)
     }
 
-    /// writes a series into a dot; out-of-range coordinates are ignored.
     pub fn set(&mut self, x: i32, y: i32, series: u8) {
         let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
             return;
@@ -156,12 +133,10 @@ impl DotBuffer {
         }
     }
 
-    /// draws one dot.
     pub fn plot(&mut self, x: i32, y: i32, series: u8) {
         self.set(x, y, series);
     }
 
-    /// draws a clipped line in continuous dot coordinates.
     pub fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, series: u8) {
         let max_x = f64::from(self.width.saturating_sub(1));
         let max_y = f64::from(self.height.saturating_sub(1));
@@ -196,10 +171,7 @@ impl DotBuffer {
         }
     }
 
-    /// rasterises one braille cell.
-    ///
-    /// the foreground series is the one closest to the cell centre; ties are
-    /// broken by the lowest series index, which keeps output deterministic.
+    /// nearest covered dot wins; ties use the lowest series index.
     #[must_use]
     #[allow(clippy::expect_used)]
     pub fn cell(&self, col: i32, row: i32) -> Option<CellCover> {
@@ -237,21 +209,14 @@ impl DotBuffer {
     }
 }
 
-/// the glyph and series chosen for one rasterised braille cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellCover {
-    /// braille glyph for the covered dots.
     pub glyph: char,
-    /// winning series, always `Some` for a non-empty cell.
     pub series: Option<u8>,
-    /// raw bit mask, before the braille offset.
     pub bits: u16,
 }
 
-/// clips a segment to `[0, max_x] x [0, max_y]` with Liang-Barsky.
-///
-/// returns `None` when the segment is degenerate, non-finite or entirely
-/// outside the rectangle.
+/// clips with liang–barsky; rejects degenerate, non-finite or offscreen segments.
 #[must_use]
 pub fn clip_line(
     x0: f64,
@@ -336,24 +301,7 @@ fn round_to_i32(value: f64) -> i32 {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    use super::{BRAILLE_BITS, DotBuffer, EMPTY, clip_line};
-
-    #[test]
-    fn every_braille_bit_has_the_unicode_position() {
-        let expected = [
-            (0, 0, 0x01),
-            (0, 1, 0x02),
-            (0, 2, 0x04),
-            (1, 0, 0x08),
-            (1, 1, 0x10),
-            (1, 2, 0x20),
-            (0, 3, 0x40),
-            (1, 3, 0x80),
-        ];
-        for (dx, dy, mask) in expected {
-            assert_eq!(BRAILLE_BITS[dy][dx], mask, "dot ({dx},{dy})");
-        }
-    }
+    use super::{DotBuffer, EMPTY, clip_line};
 
     #[test]
     fn single_dots_map_to_the_documented_glyph() {

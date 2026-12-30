@@ -1,6 +1,3 @@
-//! slider bounds and step arithmetic
-
-/// the finite range of a slider, with an optional discrete increment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliderRange {
     min: f64,
@@ -9,7 +6,6 @@ pub struct SliderRange {
 }
 
 impl SliderRange {
-    /// validates bounds and an optional positive step.
     #[must_use]
     pub fn new(min: f64, max: f64, step: Option<f64>) -> Option<Self> {
         (min.is_finite()
@@ -20,7 +16,6 @@ impl SliderRange {
         .then_some(Self { min, max, step })
     }
 
-    /// parse finite constant expressions separated by commas or semicolons.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         Self::checked(text).ok()
@@ -49,19 +44,16 @@ impl SliderRange {
         Self::new(min, max, step).ok_or("range is too large")
     }
 
-    /// returns the lower bound, upper bound and optional step.
     #[must_use]
     pub const fn parts(self) -> (f64, f64, Option<f64>) {
         (self.min, self.max, self.step)
     }
 
-    /// returns the position of a value, clamped between 0 and 1.
     #[must_use]
     pub fn fraction(self, value: f64) -> f64 {
         (value.clamp(self.min, self.max) - self.min) / (self.max - self.min)
     }
 
-    /// maps a position to the nearest allowed value, including both endpoints.
     #[must_use]
     pub fn at(self, fraction: f64) -> f64 {
         if fraction <= 0.0 {
@@ -83,7 +75,6 @@ impl SliderRange {
         (self.min + offset).clamp(self.min, self.max)
     }
 
-    /// moves to the next/previous step, or by 1% for a continuous slider.
     #[must_use]
     pub fn nudge(self, value: f64, forward: bool) -> f64 {
         let fraction = self.fraction(value);

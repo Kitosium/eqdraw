@@ -1,5 +1,3 @@
-//! console mode, window size and timed reads on Windows
-
 use core::time::Duration;
 use std::io::{self, Write as _};
 use std::sync::Mutex;
@@ -102,7 +100,6 @@ fn query_mode(handle: Handle) -> Option<u32> {
     (ok != 0).then_some(mode)
 }
 
-/// the real Windows console.
 #[derive(Debug)]
 pub struct SystemBackend {
     input: Handle,
@@ -119,7 +116,6 @@ impl Default for SystemBackend {
 }
 
 impl SystemBackend {
-    /// binds to the process's standard handles.
     #[must_use]
     pub fn new() -> Self {
         // safety: both calls only fetch process-wide pseudo handles.

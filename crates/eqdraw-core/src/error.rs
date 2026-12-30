@@ -1,66 +1,42 @@
-//! parse and evaluation diagnostics
-
 use core::fmt;
 
 use crate::span::Span;
 
-/// what went wrong while lexing or parsing an expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseErrorKind {
-    /// the token stream ended where a construct was still open.
     UnexpectedEnd {
-        /// human-readable description of what was expected.
         expected: &'static str,
     },
-    /// a token was found where another was required.
     UnexpectedToken {
-        /// human-readable description of what was expected.
         expected: &'static str,
-        /// the offending token text.
         found: String,
     },
-    /// a numeric literal could not be represented as `f64`.
     NumberOutOfRange,
-    /// the expression nests deeper than the configured limit.
     TooDeep,
-    /// the expression has more nodes than the configured limit.
     TooManyNodes,
-    /// the source contained no tokens.
     Empty,
-    /// a function name was not found in the builtin registry.
     UnknownFunction(String),
-    /// a builtin was called with the wrong number of arguments.
     WrongArity {
-        /// the function name.
         name: String,
-        /// expected argument count.
         expected: u8,
-        /// received argument count.
         found: u8,
     },
-    /// a character is not valid in an expression.
     BadCharacter(char),
-    /// a definition target was malformed, for example `f(1)=`.
     BadDefinition(String),
 }
 
-/// a parse failure with the byte span that caused it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
-    /// location in the original source.
     pub span: Span,
-    /// classification and message payload.
     pub kind: ParseErrorKind,
 }
 
 impl ParseError {
-    /// creates a new parse error.
     #[must_use]
     pub const fn new(span: Span, kind: ParseErrorKind) -> Self {
         Self { span, kind }
     }
 
-    /// short recovery hint for the expression editor.
     #[must_use]
     pub fn hint(&self) -> &'static str {
         match &self.kind {
@@ -89,7 +65,6 @@ impl ParseError {
         }
     }
 
-    /// message, source and caret under the offending characters.
     #[must_use]
     pub fn render(&self, source: &str) -> String {
         let mut out = String::with_capacity(source.len() + 64);

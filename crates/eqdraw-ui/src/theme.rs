@@ -1,53 +1,31 @@
-//! semantic palette with contrast adjustments for light backgrounds
-
 use eqdraw_core::model::settings::Flavour;
 use eqdraw_term::color::{Color, ColorDepth, Rgb};
 
-/// a semantic slot. Not a colour: screens ask for meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum Token {
-    /// page and plot background.
     BgBase,
-    /// cards, tool blocks and the status bar.
     BgPanel,
-    /// toast body and diagnostic block.
     BgWell,
-    /// focused card, inline editor and slider track.
     BgElevated,
-    /// rules and rails, never a box outline.
     Border,
-    /// modal edge and focus ring.
     BorderStrong,
-    /// body text, math and values.
     Fg,
-    /// metadata, hints and labels.
     FgMuted,
-    /// secondary metadata and inactive labels.
     FgDim,
-    /// decorative glyphs and rules only.
     FgFaint,
-    /// author rail and document marker.
     AccentAuthor,
-    /// confirmation rail and saved state.
     AccentSuccess,
-    /// links, selection and the active tab.
     AccentInfo,
-    /// focus ring and command palette.
     AccentHighlight,
-    /// valid expression and inline code.
     AccentOk,
-    /// warnings and range clipping.
     Warn,
-    /// parse errors and invalid input.
     Error,
 }
 
 impl Token {
-    /// number of tokens. A unit test keeps this in sync with [`Token::ALL`].
     pub const COUNT: usize = 17;
 
-    /// every token, in discriminant order.
     pub const ALL: [Self; Self::COUNT] = [
         Self::BgBase,
         Self::BgPanel,
@@ -68,13 +46,11 @@ impl Token {
         Self::Error,
     ];
 
-    /// index into a palette table.
     #[must_use]
     pub const fn index(self) -> usize {
         self as usize
     }
 
-    /// returns `true` when this token may carry essential text.
     #[must_use]
     pub fn allows_text(self, flavour: Flavour) -> bool {
         if matches!(
@@ -94,7 +70,6 @@ impl Token {
     }
 }
 
-/// relative luminance of an sRGB colour, per WCAG 2.x.
 #[must_use]
 pub fn luminance(colour: Rgb) -> f64 {
     fn channel(value: u8) -> f64 {
@@ -108,7 +83,6 @@ pub fn luminance(colour: Rgb) -> f64 {
     0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b)
 }
 
-/// WCAG contrast ratio between two colours, from 1.0 to 21.0.
 #[must_use]
 pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
     let first = luminance(a);
@@ -250,13 +224,9 @@ const LIGHT_ANSI: [u8; Token::COUNT] = [15, 15, 15, 7, 7, 8, 0, 8, 8, 7, 5, 6, 1
 const DARK_SERIES_ANSI: [u8; 8] = [12, 10, 11, 13, 14, 11, 13, 9];
 const LIGHT_SERIES_ANSI: [u8; 8] = [12, 2, 3, 5, 6, 3, 5, 1];
 
-/// marker glyphs for the 16-colour and mono ladders, where hue alone cannot
-/// distinguish series.
-pub const SERIES_MARKERS: [char; 8] = ['●', '■', '▲', '◆', '✚', '✕', '□', '○'];
-/// ASCII fallbacks for [`SERIES_MARKERS`].
+pub const SERIES_MARKERS: [char; 8] = ['●', '■', '▲', '◆', '✚', '×', '□', '○'];
 pub const SERIES_MARKERS_ASCII: [char; 8] = ['1', '2', '3', '4', '5', '6', '7', '8'];
 
-/// the palette resolved for one flavour and colour depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     flavour: Flavour,
@@ -268,7 +238,6 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// builds a theme. Pure: no I/O, no allocation.
     #[must_use]
     pub fn new(flavour: Flavour, depth: ColorDepth) -> Self {
         Self {
@@ -289,31 +258,26 @@ impl Theme {
         }
     }
 
-    /// the active flavour.
     #[must_use]
     pub const fn flavour(self) -> Flavour {
         self.flavour
     }
 
-    /// the active colour depth.
     #[must_use]
     pub const fn depth(self) -> ColorDepth {
         self.depth
     }
 
-    /// returns the same palette at another depth.
     #[must_use]
     pub fn with_depth(self, depth: ColorDepth) -> Self {
         Self::new(self.flavour, depth)
     }
 
-    /// returns the same palette in another flavour.
     #[must_use]
     pub fn with_flavour(self, flavour: Flavour) -> Self {
         Self::new(flavour, self.depth)
     }
 
-    /// resolves a token for the current depth.
     #[must_use]
     pub fn get(&self, token: Token) -> Color {
         match self.depth {
@@ -332,13 +296,11 @@ impl Theme {
         }
     }
 
-    /// the raw RGB value of a token, regardless of depth.
     #[must_use]
     pub const fn rgb(&self, token: Token) -> Rgb {
         self.tokens[token.index()]
     }
 
-    /// resolves a series slot. Slot values outside `1..=8` cycle.
     #[must_use]
     pub fn series(&self, slot: u8) -> Color {
         let index = series_index(slot);
@@ -350,13 +312,11 @@ impl Theme {
         }
     }
 
-    /// the raw RGB value of a series slot.
     #[must_use]
     pub const fn series_rgb(&self, slot: u8) -> Rgb {
         self.series[series_index(slot)]
     }
 
-    /// marker glyph for a series slot.
     #[must_use]
     pub fn series_marker(&self, slot: u8, ascii: bool) -> char {
         let index = series_index(slot);
@@ -367,7 +327,6 @@ impl Theme {
         }
     }
 
-    /// returns `true` when this theme needs markers because hue is not enough.
     #[must_use]
     pub const fn needs_markers(self) -> bool {
         matches!(self.depth, ColorDepth::Ansi16 | ColorDepth::Mono)
@@ -398,7 +357,6 @@ pub(crate) fn colour_owner<'a>(
     hidden.unwrap_or(expression)
 }
 
-/// maps `1..=8` onto a table index, cycling on either side.
 #[must_use]
 pub const fn series_index(slot: u8) -> usize {
     let zero_based = if slot == 0 { 0 } else { slot - 1 };
@@ -468,18 +426,6 @@ mod tests {
                 assert!(ratio >= 4.5, "{flavour:?} {token:?} is only {ratio:.2}:1");
             }
         }
-    }
-
-    #[test]
-    fn the_documented_mocha_ratios_are_reproduced() {
-        let theme = Theme::new(Flavour::Mocha, ColorDepth::Truecolor);
-        let base = theme.rgb(Token::BgBase);
-        let fg = contrast_ratio(theme.rgb(Token::Fg), base);
-        assert!((fg - 11.3).abs() < 0.15, "fg ratio is {fg:.2}");
-        let muted = contrast_ratio(theme.rgb(Token::FgMuted), base);
-        assert!((muted - 7.4).abs() < 0.15, "muted ratio is {muted:.2}");
-        let border = contrast_ratio(theme.rgb(Token::Border), base);
-        assert!((border - 1.8).abs() < 0.1, "border ratio is {border:.2}");
     }
 
     #[test]

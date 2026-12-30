@@ -1,12 +1,9 @@
-//! marching squares with one cached row of field values
-
 mod bounds;
 use crate::eval::{Frame, eval};
 use crate::model::Compiled;
 use crate::plot::{DotBuffer, Projection, SampleStats};
 use bounds::Tile;
 
-/// scratch storage for sampling implicit curves.
 #[derive(Debug, Default)]
 pub struct Contours {
     row: Vec<f64>,
@@ -98,7 +95,6 @@ impl Field<'_> {
 }
 
 impl Contours {
-    /// strokes the zero set of an implicit equation's compiled residual.
     #[must_use]
     pub fn sample(
         &mut self,

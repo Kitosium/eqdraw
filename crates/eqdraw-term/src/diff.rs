@@ -1,10 +1,7 @@
-//! damage-diffed frame output
-
 use crate::ansi::{CLEAR, HOME, RESET, push_cell, push_cursor};
 use crate::cell::Surface;
 use crate::color::ColorDepth;
 
-/// renders the damage between `previous` and `current`.
 #[must_use]
 pub fn render(previous: &Surface, current: &Surface, depth: ColorDepth) -> String {
     if previous.cols() != current.cols() || previous.rows() != current.rows() {
@@ -15,7 +12,6 @@ pub fn render(previous: &Surface, current: &Surface, depth: ColorDepth) -> Strin
     out
 }
 
-/// renders every visible cell, preceded by a clear and home.
 #[must_use]
 pub fn render_full(current: &Surface, depth: ColorDepth) -> String {
     let mut out = String::with_capacity(estimate_size(current));
@@ -60,7 +56,6 @@ fn estimate_size(surface: &Surface) -> usize {
     usize::from(surface.cols()) * usize::from(surface.rows()) * 2 + 16
 }
 
-/// returns `true` when two surfaces contain the same cells.
 #[must_use]
 pub fn identical(left: &Surface, right: &Surface) -> bool {
     left == right

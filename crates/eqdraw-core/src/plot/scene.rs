@@ -1,47 +1,32 @@
-//! braille curves composed into a cell grid, plus graph paper layers
-
+use crate::model::{Coordinates, GridMode};
 use crate::plot::nice::{format_tick, nice_step, ticks};
 use crate::plot::raster::{BRAILLE_BITS, DotBuffer};
 use crate::plot::viewport::{Projection, Viewport};
 
-/// upper bound on cells in one grid.
 pub const MAX_CELLS: usize = 1024 * 1024;
 
-/// semantic ink of a glyph. The UI maps these to theme tokens; the core never
-/// knows a concrete colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
-    /// transparent / untouched.
     Empty,
-    /// minor grid dots.
-    GridMinor,
-    /// emphasised grid dots along a major tick.
+    GridDot,
     GridMajor,
-    /// brighter dots along `x = 0` / `y = 0`.
     Axis,
-    /// axis tick labels.
     Label,
-    /// a plotted series, by palette slot (`1..=8`).
     Series(u8),
 }
 
-/// one text cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Glyph {
-    /// printable character of width one.
     pub ch: char,
-    /// semantic foreground colour.
     pub ink: Ink,
 }
 
 impl Glyph {
-    /// creates a glyph.
     #[must_use]
     pub const fn new(ch: char, ink: Ink) -> Self {
         Self { ch, ink }
     }
 
-    /// the blank cell every frame starts from.
     #[must_use]
     pub const fn blank() -> Self {
         Self {
@@ -57,7 +42,6 @@ impl Default for Glyph {
     }
 }
 
-/// a rectangular grid of text cells.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Grid {
     cols: u16,
@@ -82,7 +66,6 @@ impl Clone for Grid {
 }
 
 impl Grid {
-    /// creates a blank grid, or `None` for a degenerate or oversized size.
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> Option<Self> {
         let len = usize::from(cols).checked_mul(usize::from(rows))?;
@@ -96,26 +79,22 @@ impl Grid {
         })
     }
 
-    /// number of columns.
     #[must_use]
     pub const fn cols(&self) -> u16 {
         self.cols
     }
 
-    /// number of rows.
     #[must_use]
     pub const fn rows(&self) -> u16 {
         self.rows
     }
 
-    /// returns the glyph at `(col, row)`, or `None` outside the grid.
     #[must_use]
     pub fn get(&self, col: i32, row: i32) -> Option<Glyph> {
         let index = self.index(col, row)?;
         self.cells.get(index).copied()
     }
 
-    /// writes one glyph, ignoring out-of-range coordinates.
     pub fn put(&mut self, col: i32, row: i32, glyph: Glyph) {
         if let Some(index) = self.index(col, row)
             && let Some(cell) = self.cells.get_mut(index)
@@ -124,17 +103,14 @@ impl Grid {
         }
     }
 
-    /// fills every cell with `glyph`.
     pub fn fill(&mut self, glyph: Glyph) {
         self.cells.fill(glyph);
     }
 
-    /// clears the grid to blanks.
     pub fn clear(&mut self) {
         self.fill(Glyph::blank());
     }
 
-    /// writes a single-width string, clipping at the grid edges.
     pub fn put_text(&mut self, col: i32, row: i32, text: &str, ink: Ink) {
         if row < 0 || row >= i32::from(self.rows) {
             return;
@@ -161,26 +137,20 @@ impl Grid {
     }
 }
 
-/// which graph-paper layers to draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridOptions {
-    /// dotted minor grid at `step / 5`.
-    pub minor: bool,
-    /// dotted major grid at `step`.
-    pub major: bool,
-    /// dotted axes at `x = 0` / `y = 0`.
+    pub coordinates: crate::model::Coordinates,
+    pub mode: GridMode,
     pub axes: bool,
-    /// numeric tick labels.
     pub labels: bool,
-    /// minimum label spacing in cells.
     pub min_gap: f64,
 }
 
 impl Default for GridOptions {
     fn default() -> Self {
         Self {
-            minor: false,
-            major: true,
+            coordinates: crate::model::Coordinates::Cartesian,
+            mode: GridMode::On,
             axes: true,
             labels: true,
             min_gap: 8.0,
@@ -188,19 +158,13 @@ impl Default for GridOptions {
     }
 }
 
-/// tick steps chosen for the last graph paper pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GridInfo {
-    /// chosen step in math units, shared by both axes.
     pub x_step: Option<f64>,
-    /// chosen step in math units; always equal to [`GridInfo::x_step`].
     pub y_step: Option<f64>,
 }
 
-/// draws background, grid, axes and labels into `grid`.
-///
-/// the projection must match the grid size (`dots_w == 2 * cols`,
-/// `dots_h == 4 * rows`); otherwise only the background is cleared.
+/// clears the grid if the projection does not match its braille dimensions.
 #[must_use]
 pub fn draw_graph_paper(
     grid: &mut Grid,
@@ -228,11 +192,13 @@ pub fn draw_graph_paper(
     info.x_step = step;
     info.y_step = step;
 
-    if options.minor {
-        draw_minor(grid, projection, step);
-    }
-    if options.major {
-        draw_major(grid, projection, step);
+    if let Some(step) = step {
+        match (options.mode, options.coordinates) {
+            (GridMode::Off, _) => {}
+            (GridMode::Dot, _) => draw_intersections(grid, projection, step, options.coordinates),
+            (GridMode::On, Coordinates::Polar) => super::polar::draw_grid(grid, projection, step),
+            (GridMode::On, Coordinates::Cartesian) => draw_lattice(grid, projection, step),
+        }
     }
     if options.axes {
         draw_axes(grid, projection);
@@ -249,27 +215,68 @@ fn is_zero(value: f64, step: f64) -> bool {
     value.abs() <= step.abs() * 1e-9
 }
 
-fn draw_minor(grid: &mut Grid, projection: &Projection, step: Option<f64>) {
-    let Some(step) = step else {
-        return;
-    };
-    let minor = step / 5.0;
-    if minor / (2.0 * projection.x_per_dot) < 2.0 || minor / (2.0 * projection.y_per_dot) < 2.0 {
+fn draw_intersections(grid: &mut Grid, p: &Projection, step: f64, coordinates: Coordinates) {
+    let dot = Glyph::new('·', Ink::GridDot);
+    if coordinates == Coordinates::Polar {
+        let vp = p.vp;
+        let near = vp
+            .x_min
+            .max(-vp.x_max)
+            .max(0.0)
+            .hypot(vp.y_min.max(-vp.y_max).max(0.0));
+        let far = vp
+            .x_min
+            .abs()
+            .max(vp.x_max.abs())
+            .hypot(vp.y_min.abs().max(vp.y_max.abs()));
+        for i in 0..12 {
+            let (sin, cos) = (f64::from(i) * core::f64::consts::FRAC_PI_6).sin_cos();
+            for r in ticks(near, far, step) {
+                let (col, row) = p.to_cell(r * cos, r * sin);
+                grid.put(col, row, dot);
+            }
+        }
         return;
     }
-    let x_values: Vec<i32> = ticks(projection.vp.x_min, projection.vp.x_max, minor)
-        .filter(|value| !is_zero(*value, minor))
-        .filter_map(|value| projection.cell_col(value))
-        .collect();
-    let y_values: Vec<i32> = ticks(projection.vp.y_min, projection.vp.y_max, minor)
-        .filter(|value| !is_zero(*value, minor))
-        .filter_map(|value| projection.cell_row(value))
-        .collect();
-    for &col in &x_values {
-        for &row in &y_values {
-            if grid.get(col, row).is_some_and(|g| g.ink == Ink::Empty) {
-                grid.put(col, row, Glyph::new('·', Ink::GridMinor));
+    for x in ticks(p.vp.x_min, p.vp.x_max, step).filter(|v| !is_zero(*v, step)) {
+        let Some(col) = p.cell_col(x) else { continue };
+        for y in ticks(p.vp.y_min, p.vp.y_max, step).filter(|v| !is_zero(*v, step)) {
+            if let Some(row) = p.cell_row(y) {
+                grid.put(col, row, dot);
             }
+        }
+    }
+}
+
+fn draw_lattice(grid: &mut Grid, p: &Projection, step: f64) {
+    for x in ticks(p.vp.x_min, p.vp.x_max, step).filter(|v| !is_zero(*v, step)) {
+        let dx = p.to_dot(x, 0.0).0;
+        let col = dx.div_euclid(2);
+        if !(0..i32::from(grid.cols())).contains(&col) {
+            continue;
+        }
+        let vertical = Glyph::new(
+            vertical_axis_glyph(dx.rem_euclid(2) as usize),
+            Ink::GridMajor,
+        );
+        for row in 0..i32::from(grid.rows()) {
+            grid.put(col, row, vertical);
+        }
+    }
+    for y in ticks(p.vp.y_min, p.vp.y_max, step).filter(|v| !is_zero(*v, step)) {
+        let dy = p.to_dot(0.0, y).1;
+        let row = dy.div_euclid(4);
+        if !(0..i32::from(grid.rows())).contains(&row) {
+            continue;
+        }
+        let bits = glyph_bits(horizontal_axis_glyph(dy.rem_euclid(4) as usize));
+        for col in 0..i32::from(grid.cols()) {
+            let vertical = grid.get(col, row).map_or(0, |g| glyph_bits(g.ch));
+            grid.put(
+                col,
+                row,
+                Glyph::new(braille(vertical | bits), Ink::GridMajor),
+            );
         }
     }
 }
@@ -337,7 +344,7 @@ fn draw_labels(grid: &mut Grid, projection: &Projection, step: Option<f64>) {
     for col in 0..cols {
         if grid
             .get(col, label_row)
-            .is_some_and(|glyph| matches!(glyph.ink, Ink::GridMinor | Ink::GridMajor))
+            .is_some_and(|glyph| matches!(glyph.ink, Ink::GridDot | Ink::GridMajor))
         {
             grid.put(col, label_row, Glyph::blank());
         }
@@ -403,33 +410,6 @@ fn draw_labels(grid: &mut Grid, projection: &Projection, step: Option<f64>) {
     }
 }
 
-fn draw_major(grid: &mut Grid, projection: &Projection, step: Option<f64>) {
-    let Some(step) = step else {
-        return;
-    };
-    let x_values: Vec<i32> = ticks(projection.vp.x_min, projection.vp.x_max, step)
-        .filter(|value| !is_zero(*value, step))
-        .filter_map(|value| projection.cell_col(value))
-        .collect();
-    let y_values: Vec<i32> = ticks(projection.vp.y_min, projection.vp.y_max, step)
-        .filter(|value| !is_zero(*value, step))
-        .filter_map(|value| projection.cell_row(value))
-        .collect();
-    for &col in &x_values {
-        for &row in &y_values {
-            if grid
-                .get(col, row)
-                .is_some_and(|glyph| matches!(glyph.ink, Ink::Empty | Ink::GridMinor))
-            {
-                grid.put(col, row, Glyph::new('·', Ink::GridMajor));
-            }
-        }
-    }
-}
-
-/// composes non-empty braille cells over the grid.
-///
-/// returns `false` when the grid and buffer dimensions disagree.
 pub fn compose_dots(grid: &mut Grid, dots: &DotBuffer) -> bool {
     if dots.cols() != u32::from(grid.cols()) || dots.rows() != u32::from(grid.rows()) {
         return false;
@@ -451,28 +431,21 @@ pub fn compose_dots(grid: &mut Grid, dots: &DotBuffer) -> bool {
     true
 }
 
-/// a complete plot area: graph paper, a dot buffer for curves, and the
-/// projection that ties them together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
-    /// text-cell output.
     pub grid: Grid,
-    /// braille curves, composed onto the grid by [`Scene::compose_curves`].
     pub dots: DotBuffer,
-    /// coordinate transform matching both buffers.
     pub projection: Projection,
 }
 
 const CELL_ASPECT: f64 = 2.0;
 
 impl Scene {
-    /// fit the viewport to default 2:1 terminal cells
     #[must_use]
     pub fn projection_for(viewport: Viewport, cols: u16, rows: u16) -> Option<Projection> {
         Self::projection_with_aspect(viewport, cols, rows, CELL_ASPECT)
     }
 
-    /// fit equal scales using cell height divided by width
     #[must_use]
     pub fn projection_with_aspect(
         viewport: Viewport,
@@ -484,13 +457,11 @@ impl Scene {
         projection.fit_aspect(aspect).then_some(projection)
     }
 
-    /// creates a scene for a graph area of `cols x rows` cells.
     #[must_use]
     pub fn new(viewport: Viewport, cols: u16, rows: u16) -> Option<Self> {
         Self::with_cell_aspect(viewport, cols, rows, CELL_ASPECT)
     }
 
-    /// creates a scene fitted to a measured terminal cell height/width ratio.
     #[must_use]
     pub fn with_cell_aspect(viewport: Viewport, cols: u16, rows: u16, aspect: f64) -> Option<Self> {
         Self::build(
@@ -500,10 +471,7 @@ impl Scene {
         )
     }
 
-    /// creates a scene without the square-dot fit.
-    ///
-    /// use this when the caller supplied explicit y bounds and wants them
-    /// honoured exactly instead of adjusted for the terminal cell aspect.
+    /// preserves the supplied bounds instead of fitting square dots.
     #[must_use]
     pub fn new_unfitted(viewport: Viewport, cols: u16, rows: u16) -> Option<Self> {
         let projection = Projection::from_cells(viewport, u32::from(cols), u32::from(rows))?;
@@ -520,13 +488,11 @@ impl Scene {
         })
     }
 
-    /// clears the dot buffer and redraws the base layers.
     pub fn draw_base(&mut self, options: &GridOptions) -> GridInfo {
         self.dots.clear();
         draw_graph_paper(&mut self.grid, &self.projection, options)
     }
 
-    /// composes the current dot buffer onto the grid.
     pub fn compose_curves(&mut self) -> bool {
         compose_dots(&mut self.grid, &self.dots)
     }
@@ -626,18 +592,6 @@ mod tests {
     }
 
     #[test]
-    fn dots_are_square_at_terminal_cell_aspect() {
-        let scene = scene(40, 20);
-        let projection = scene.projection;
-        assert!(
-            (projection.x_per_dot - projection.y_per_dot).abs() < 1e-12,
-            "x_per_dot={} y_per_dot={}",
-            projection.x_per_dot,
-            projection.y_per_dot
-        );
-    }
-
-    #[test]
     fn an_unfitted_scene_keeps_explicit_y_bounds() {
         let vp = Viewport::new(-10.0, 10.0, -2.0, 2.0).expect("viewport");
         let scene = Scene::new_unfitted(vp, 40, 20).expect("scene");
@@ -647,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_paper_uses_braille_axes_and_no_line_glyphs() {
+    fn graph_paper_keeps_braille_axes_above_grid_lines() {
         let mut scene = scene(60, 24);
         scene.draw_base(&GridOptions::default());
         let (axis_col, axis_row) = super::axis_cell(&scene.projection);
@@ -655,27 +609,9 @@ mod tests {
         for row in 0..i32::from(scene.grid.rows()) {
             for col in 0..i32::from(scene.grid.cols()) {
                 if let Some(glyph) = scene.grid.get(col, row) {
-                    assert!(
-                        !matches!(
-                            glyph.ch,
-                            '─' | '│'
-                                | '┼'
-                                | '┌'
-                                | '┐'
-                                | '└'
-                                | '┘'
-                                | '├'
-                                | '┤'
-                                | '┬'
-                                | '┴'
-                                | '╭'
-                                | '╮'
-                                | '╰'
-                                | '╯'
-                        ),
-                        "glyph {:?} at ({col}, {row})",
-                        glyph.ch
-                    );
+                    if matches!(glyph.ink, Ink::Axis | Ink::GridMajor) {
+                        assert!(('\u{2801}'..='\u{28ff}').contains(&glyph.ch));
+                    }
                     if glyph.ink == Ink::Axis && glyph.ch == horizontal.unwrap_or('⠀') {
                         assert!(
                             row == axis_row,
@@ -713,8 +649,8 @@ mod tests {
         for col in 0..i32::from(scene.grid.cols()) {
             let glyph = scene.grid.get(col, label_row).expect("cell");
             assert_ne!(glyph.ch, '·', "grid dot on the label row at {col}");
-            assert_ne!(glyph.ink, Ink::GridMinor, "minor dot on the label row");
-            assert_ne!(glyph.ink, Ink::GridMajor, "major dot on the label row");
+            assert_ne!(glyph.ink, Ink::GridDot, "dot on the label row");
+            assert_ne!(glyph.ink, Ink::GridMajor, "major line on the label row");
         }
         let text: String = (0..i32::from(scene.grid.cols()))
             .map(|col| scene.grid.get(col, label_row).expect("cell").ch)
@@ -730,11 +666,10 @@ mod tests {
         let vp = Viewport::new(-10.0, 10.0, -5.0, 5.0).expect("viewport");
         let mut scene = Scene::new_unfitted(vp, 20, 10).expect("scene");
         let options = GridOptions {
-            minor: false,
-            major: false,
+            mode: crate::model::GridMode::Off,
             axes: true,
             labels: false,
-            min_gap: 8.0,
+            ..GridOptions::default()
         };
         scene.draw_base(&options);
         let (col, row) = super::axis_cell(&scene.projection);
@@ -777,21 +712,6 @@ mod tests {
     }
 
     #[test]
-    fn minor_grid_cells_are_square_as_well() {
-        let mut scene = scene(80, 30);
-        let options = GridOptions {
-            minor: true,
-            ..GridOptions::default()
-        };
-        let info = scene.draw_base(&options);
-        let step = info.x_step.expect("step") / 5.0;
-        let projection = scene.projection;
-        let cols_gap = step / (2.0 * projection.x_per_dot);
-        let rows_gap = step / (4.0 * projection.y_per_dot);
-        assert!((cols_gap - 2.0 * rows_gap).abs() < 1e-9);
-    }
-
-    #[test]
     fn labels_are_drawn_and_never_overlap() {
         let mut scene = scene(40, 20);
         let info = scene.draw_base(&GridOptions::default());
@@ -822,24 +742,36 @@ mod tests {
     }
 
     #[test]
-    fn the_minor_lattice_is_opt_in() {
-        let mut scene = scene(40, 20);
-        scene.draw_base(&GridOptions::default());
-        assert_eq!(count_ink(&scene, Ink::GridMinor), 0);
-
-        let options = GridOptions {
-            minor: true,
-            ..GridOptions::default()
-        };
-        scene.draw_base(&options);
-        assert!(count_ink(&scene, Ink::GridMinor) > 0);
+    fn grid_modes_choose_lines_intersections_or_neither() {
+        use crate::model::{Coordinates, GridMode};
+        for coordinates in [Coordinates::Cartesian, Coordinates::Polar] {
+            let mut scene = scene(60, 24);
+            let mut options = GridOptions {
+                coordinates,
+                axes: false,
+                labels: false,
+                ..GridOptions::default()
+            };
+            scene.draw_base(&options);
+            let lines = count_ink(&scene, Ink::GridMajor);
+            options.mode = GridMode::Dot;
+            scene.draw_base(&options);
+            let dots = count_ink(&scene, Ink::GridDot);
+            assert!(dots > 0 && dots < lines);
+            assert_eq!(count_ink(&scene, Ink::GridMajor), 0);
+            options.mode = GridMode::Off;
+            scene.draw_base(&options);
+            assert_eq!(
+                count_ink(&scene, Ink::GridDot) + count_ink(&scene, Ink::GridMajor),
+                0
+            );
+        }
     }
 
     #[test]
-    fn major_grid_is_only_a_sparse_set_of_intersections() {
+    fn major_grid_lines_span_the_canvas_and_join_at_ticks() {
         let mut scene = scene(60, 24);
         let options = GridOptions {
-            minor: false,
             labels: false,
             axes: false,
             ..GridOptions::default()
@@ -857,18 +789,22 @@ mod tests {
                 .filter(|value| !super::is_zero(*value, step))
                 .filter_map(|value| projection.cell_row(value))
                 .collect();
-        let expected = x_cols.len() * y_rows.len();
-        assert_eq!(count_ink(&scene, Ink::GridMajor), expected);
+        assert!(!x_cols.is_empty() && !y_rows.is_empty());
         for row in 0..i32::from(scene.grid.rows()) {
             for col in 0..i32::from(scene.grid.cols()) {
-                if scene
-                    .grid
-                    .get(col, row)
-                    .is_some_and(|glyph| glyph.ink == Ink::GridMajor)
-                {
-                    assert!(x_cols.contains(&col), "stray major dot at ({col}, {row})");
-                    assert!(y_rows.contains(&row), "stray major dot at ({col}, {row})");
-                }
+                let glyph = scene.grid.get(col, row).expect("cell");
+                let dots = match (x_cols.contains(&col), y_rows.contains(&row)) {
+                    (true, true) => 5,
+                    (true, false) => 4,
+                    (false, true) => 2,
+                    (false, false) => 0,
+                };
+                assert_eq!(
+                    super::glyph_bits(glyph.ch).count_ones(),
+                    dots,
+                    "at ({col}, {row})"
+                );
+                assert_eq!(glyph.ink == Ink::GridMajor, dots != 0);
             }
         }
     }

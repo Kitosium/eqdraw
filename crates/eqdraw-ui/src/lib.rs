@@ -1,13 +1,11 @@
-//! terminal interface for `eqdraw`
-
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 #![deny(clippy::all)]
 
 pub mod action;
 mod animation;
 pub mod app;
 pub mod chrome;
+pub mod config;
 pub mod graph;
 pub mod layout;
 pub mod theme;

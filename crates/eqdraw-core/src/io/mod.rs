@@ -1,5 +1,3 @@
-//! persistence: `.eqd` documents, atomic writes and path resolution
-
 pub mod atomic;
 pub mod eqd;
 pub mod path;

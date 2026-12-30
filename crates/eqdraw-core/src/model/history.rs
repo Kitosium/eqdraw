@@ -1,16 +1,11 @@
-//! bounded snapshot undo/redo
-
 use std::collections::VecDeque;
 
 use super::document::Document;
 
-/// maximum number of snapshots kept per direction.
 pub const MAX_ENTRIES: usize = 200;
 
-/// maximum estimated bytes kept per direction.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// snapshot undo/redo history.
 #[derive(Clone, Debug)]
 pub struct History {
     undo: VecDeque<(Document, usize)>,
@@ -28,13 +23,11 @@ impl Default for History {
 }
 
 impl History {
-    /// creates a history with the default limits.
     #[must_use]
     pub fn new() -> Self {
         Self::with_limits(MAX_ENTRIES, MAX_BYTES)
     }
 
-    /// creates a history with explicit limits, mainly for tests and tuning.
     #[must_use]
     pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
@@ -47,7 +40,6 @@ impl History {
         }
     }
 
-    /// records the state *before* a change and invalidates redo.
     pub fn commit(&mut self, current: &Document) {
         self.redo.clear();
         self.redo_bytes = 0;
@@ -60,7 +52,6 @@ impl History {
         );
     }
 
-    /// moves `current` to the redo stack and returns the previous state.
     pub fn undo(&mut self, current: &Document) -> Option<Document> {
         let (snapshot, size) = self.undo.pop_back()?;
         self.undo_bytes = self.undo_bytes.saturating_sub(size);
@@ -74,7 +65,6 @@ impl History {
         Some(snapshot)
     }
 
-    /// moves `current` to the undo stack and returns the re-applied state.
     pub fn redo(&mut self, current: &Document) -> Option<Document> {
         let (snapshot, size) = self.redo.pop_back()?;
         self.redo_bytes = self.redo_bytes.saturating_sub(size);
@@ -88,37 +78,31 @@ impl History {
         Some(snapshot)
     }
 
-    /// returns `true` when [`History::undo`] has work to do.
     #[must_use]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
-    /// returns `true` when [`History::redo`] has work to do.
     #[must_use]
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
-    /// number of undo snapshots.
     #[must_use]
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }
 
-    /// number of redo snapshots.
     #[must_use]
     pub fn redo_len(&self) -> usize {
         self.redo.len()
     }
 
-    /// estimated bytes held by undo snapshots.
     #[must_use]
     pub fn undo_bytes(&self) -> usize {
         self.undo_bytes
     }
 
-    /// drops both stacks.
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();

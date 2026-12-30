@@ -1,5 +1,3 @@
-//! recursive-descent parser with a hard depth and node budget.
-
 use crate::ast::{Ast, CmpOp, Domain, ExprKind, NodeId};
 use crate::builtin;
 use crate::error::{ParseError, ParseErrorKind};
@@ -7,32 +5,25 @@ use crate::lexer::Lexer;
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
 
-/// maximum nesting depth accepted by the parser.
 pub const MAX_DEPTH: u16 = 256;
-/// maximum number of AST nodes in a single expression.
 pub const MAX_NODES: usize = 4096;
 
-/// a parsed expression plus its symbol table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parsed {
-    /// the arena.
     pub ast: Ast,
 }
 
 impl Parsed {
-    /// returns the arena.
     #[must_use]
     pub const fn ast(&self) -> &Ast {
         &self.ast
     }
 
-    /// returns a mutable arena, used by the binder.
     pub const fn ast_mut(&mut self) -> &mut Ast {
         &mut self.ast
     }
 }
 
-/// parses a complete expression.
 pub fn parse(source: &str) -> Result<Parsed, ParseError> {
     parse_with(source, &[])
 }
@@ -636,7 +627,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// maps Unicode aliases to their ASCII names.
 #[must_use]
 pub fn canonical_name(name: &str) -> &str {
     match name {

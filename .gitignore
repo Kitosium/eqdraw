@@ -1,4 +1,5 @@
 /target
+/.cargo/config.toml
 /legacy/target
 /AGENTS.md
 /PROJECT.md
@@ -7,6 +8,7 @@
 *.eqd
 !/examples/heart.eqd
 !/examples/quick-start.eqd
+!/examples/riemann.eqd
 *.eqd.tmp
 *.[0-9]*.tmp
 /eqdraw-crash.log

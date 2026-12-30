@@ -1,6 +1,3 @@
-//! terminal surfaces, input and frame diffs
-
-#![deny(missing_docs)]
 #![deny(clippy::all)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -23,7 +20,6 @@ pub use color::{Color, ColorDepth, Rgb};
 pub use input::{Decoder, Event, Key, KeyCode, Mods, MouseEvent, MouseKind};
 pub use os::{Backend, Read, Size, SystemBackend};
 
-/// terminal buffers and event decoder; draw between `begin_frame` and `present`
 #[derive(Debug)]
 pub struct Terminal<B: Backend> {
     backend: B,
@@ -40,7 +36,6 @@ pub struct Terminal<B: Backend> {
 }
 
 impl<B: Backend> Terminal<B> {
-    /// wraps a backend, sizing the surfaces from the terminal.
     #[must_use]
     pub fn new(backend: B, caps: Caps) -> Option<Self> {
         let size = backend.size();
@@ -62,43 +57,35 @@ impl<B: Backend> Terminal<B> {
         })
     }
 
-    /// the detected or overridden capabilities.
     #[must_use]
     pub const fn caps(&self) -> &Caps {
         &self.caps
     }
 
-    /// the colour depth in use.
     #[must_use]
     pub const fn color_depth(&self) -> ColorDepth {
         self.depth
     }
 
-    /// the active backend.
     #[must_use]
     pub const fn backend(&self) -> &B {
         &self.backend
     }
 
-    /// the active backend, mutably.
     pub const fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
     }
 
-    /// the current surface, for reading.
     #[must_use]
     pub const fn surface(&self) -> &Surface {
         &self.current
     }
 
-    /// returns `true` when output is a terminal.
     #[must_use]
     pub fn is_tty(&self) -> bool {
         self.backend.is_tty()
     }
 
-    /// enters raw mode, the alternate screen and the input modes the terminal
-    /// supports.
     pub fn enter(&mut self) -> io::Result<()> {
         self.backend.enter_raw()?;
         let setup = ansi::setup(&self.caps);
@@ -115,7 +102,6 @@ impl<B: Backend> Terminal<B> {
         Ok(())
     }
 
-    /// restores every mode changed by [`Terminal::enter`].
     pub fn leave(&mut self) -> io::Result<()> {
         if !self.entered {
             return self.backend.leave_raw();
@@ -130,7 +116,6 @@ impl<B: Backend> Terminal<B> {
         written.and(restored)
     }
 
-    /// resizes the surfaces when the terminal changed size.
     pub fn sync_size(&mut self) -> bool {
         let size = self.backend.size();
         if size == self.size {
@@ -150,12 +135,10 @@ impl<B: Backend> Terminal<B> {
         true
     }
 
-    /// starts a frame and returns the blank surface to draw into.
     pub fn begin_frame(&mut self) -> &mut Surface {
         self.begin_frame_with_size().0
     }
 
-    /// starts a frame and supplies cell metrics from the same size query.
     pub fn begin_frame_with_size(&mut self) -> (&mut Surface, Size) {
         self.sync_size();
         core::mem::swap(&mut self.previous, &mut self.current);
@@ -163,7 +146,6 @@ impl<B: Backend> Terminal<B> {
         (&mut self.current, self.size)
     }
 
-    /// writes the damage since the last presented frame.
     pub fn present(&mut self) -> io::Result<usize> {
         let frame = if self.full_repaint {
             self.full_repaint = false;
@@ -190,7 +172,6 @@ impl<B: Backend> Terminal<B> {
         event
     }
 
-    /// waits for one decoded event.
     pub fn read_event(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
         loop {
             if let Some(event) = self.next_event() {

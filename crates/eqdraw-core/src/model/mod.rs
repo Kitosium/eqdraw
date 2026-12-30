@@ -1,5 +1,3 @@
-//! document, settings and undo history
-
 pub mod document;
 pub mod history;
 pub mod settings;
@@ -10,5 +8,5 @@ pub use document::{
     Expression, ExpressionKind, MAX_EXPRESSIONS, MAX_SOURCE_LEN, Rgb, compile_explicit,
 };
 pub use history::{History, MAX_BYTES, MAX_ENTRIES};
-pub use settings::{AngleMode, ColorDepth, Flavour, LineWidth, Settings};
+pub use settings::{AngleMode, ColorDepth, Coordinates, Flavour, GridMode, LineWidth, Settings};
 pub use slider::SliderRange;

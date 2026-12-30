@@ -1,7 +1,7 @@
 eqdraw-doc 1
 title: quick-start
 viewport: -7 7 -6 6
-settings: radians grid=on minor=off axes=on labels=on trace=off theme=mocha color=truecolor theme_auto=0 line=thin
+settings: radians grid=on axes=on labels=on trace=off line=thin
 expr 1 kind=slider slot=1 visible=1 name=a bounds=0,6.283185307179586 src=a=0, [0; 2*pi]
 expr 2 kind=explicit slot=2 visible=1 src=y=sin(x+a)
 expr 4 kind=implicit slot=4 visible=1 src=x^2+y^2=4

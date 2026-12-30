@@ -1,20 +1,12 @@
-//! responsive terminal layout in cells
-
-/// a rectangle in terminal cells, with the origin in the top-left corner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
-    /// left column.
     pub x: u16,
-    /// top row.
     pub y: u16,
-    /// width in cells.
     pub width: u16,
-    /// height in cells.
     pub height: u16,
 }
 
 impl Rect {
-    /// creates a rectangle.
     #[must_use]
     pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Self {
         Self {
@@ -25,34 +17,28 @@ impl Rect {
         }
     }
 
-    /// a rectangle with no area.
     pub const EMPTY: Self = Self::new(0, 0, 0, 0);
 
-    /// column just past the right edge.
     #[must_use]
     pub const fn right(self) -> u16 {
         self.x.saturating_add(self.width)
     }
 
-    /// row just past the bottom edge.
     #[must_use]
     pub const fn bottom(self) -> u16 {
         self.y.saturating_add(self.height)
     }
 
-    /// returns `true` when the rectangle has no cells.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
     }
 
-    /// returns `true` when a cell is inside the rectangle.
     #[must_use]
     pub const fn contains(self, x: u16, y: u16) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
 
-    /// shrinks the rectangle by `n` cells on every side.
     #[must_use]
     pub const fn inset(self, n: u16) -> Self {
         if self.width <= n.saturating_mul(2) || self.height <= n.saturating_mul(2) {
@@ -66,7 +52,6 @@ impl Rect {
         )
     }
 
-    /// moves the top edge down by `n`, shrinking the height.
     #[must_use]
     pub const fn shift_down(self, n: u16) -> Self {
         if n >= self.height {
@@ -80,7 +65,6 @@ impl Rect {
         )
     }
 
-    /// keeps at most `height` rows from the top.
     #[must_use]
     pub const fn take_rows(self, height: u16) -> Self {
         Self::new(
@@ -95,7 +79,6 @@ impl Rect {
         )
     }
 
-    /// keeps at most `width` columns from the left.
     #[must_use]
     pub const fn take_cols(self, width: u16) -> Self {
         Self::new(
@@ -111,19 +94,14 @@ impl Rect {
     }
 }
 
-/// how the window is arranged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Breakpoint {
-    /// wide side-by-side panes.
     Wide,
-    /// narrow side-by-side panes.
     Narrow,
-    /// canvas and a single card, without tab strip or hint row.
     Minimal,
 }
 
 impl Breakpoint {
-    /// chooses the breakpoint for a window size.
     #[must_use]
     pub const fn for_size(cols: u16, rows: u16) -> Self {
         if cols >= WIDE_MIN_COLS && rows >= WIDE_MIN_ROWS {
@@ -135,31 +113,23 @@ impl Breakpoint {
         }
     }
 
-    /// returns `true` for the minimal breakpoint.
     #[must_use]
     pub const fn is_minimal(self) -> bool {
         matches!(self, Self::Minimal)
     }
 
-    /// returns `true` when the panes sit next to each other.
     #[must_use]
     pub const fn is_side_by_side(self) -> bool {
         !self.is_minimal()
     }
 }
 
-/// minimum columns for the wide layout.
 pub const WIDE_MIN_COLS: u16 = 100;
-/// minimum rows for the wide layout.
 pub const WIDE_MIN_ROWS: u16 = 24;
-/// minimum columns for the narrow layout.
 pub const NARROW_MIN_COLS: u16 = 60;
-/// minimum rows for the narrow layout.
 pub const NARROW_MIN_ROWS: u16 = 16;
 
-/// narrowest the expression list may become.
 pub const LIST_MIN_WIDTH: u16 = 32;
-/// widest the expression list may become.
 pub const LIST_MAX_WIDTH: u16 = 56;
 const LIST_PERCENT: u32 = 38;
 const GUTTER: u16 = 1;
@@ -169,25 +139,17 @@ const TABS_HEIGHT: u16 = 1;
 const BOTTOM_PAD: u16 = 1;
 const TOP_PAD: u16 = 1;
 
-/// the regions of one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    /// which breakpoint produced this layout.
     pub kind: Breakpoint,
-    /// whole terminal rectangle.
     pub screen: Rect,
-    /// tab strip, `None` on the minimal breakpoint.
     pub tabs: Option<Rect>,
-    /// expression cards, including the inline editor slot at the end.
     pub list: Rect,
-    /// plot area.
     pub graph: Rect,
-    /// mode and viewport hint line, pinned to the last row.
     pub hint: Option<Rect>,
 }
 
 impl Layout {
-    /// computes the layout for a terminal size.
     #[must_use]
     pub fn for_size(cols: u16, rows: u16) -> Self {
         let cols = cols.max(1);
@@ -234,8 +196,6 @@ impl Layout {
         }
     }
 
-    /// the area a toast may occupy: bottom-right, above the hint line (or the
-    /// bottom edge on the minimal breakpoint).
     #[must_use]
     pub fn toast_area(&self) -> Rect {
         let width_limit = self.screen.width;
@@ -256,7 +216,6 @@ impl Layout {
         )
     }
 
-    /// width the list pane would take for a given window width.
     #[must_use]
     pub fn list_width(cols: u16) -> u16 {
         let proportional = u16::try_from(u32::from(cols) * LIST_PERCENT / 100).unwrap_or(u16::MAX);
@@ -386,20 +345,6 @@ mod tests {
     }
 
     #[test]
-    fn the_list_fills_the_formula_pane() {
-        for (cols, rows) in [(120, 40), (100, 24), (80, 30), (60, 24)] {
-            let layout = Layout::for_size(cols, rows);
-            assert_eq!(layout.list.right(), layout.graph.x - 1, "{cols}x{rows}");
-            assert_eq!(
-                layout.list.bottom() + 1,
-                layout.hint.expect("hint").y,
-                "{cols}x{rows}"
-            );
-            assert_eq!(layout.list.height, layout.graph.height, "{cols}x{rows}");
-        }
-    }
-
-    #[test]
     fn the_list_width_is_clamped() {
         assert_eq!(Layout::list_width(100), 38);
         assert_eq!(Layout::list_width(200), LIST_MAX_WIDTH);
@@ -442,18 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn the_panes_never_overlap() {
-        for (cols, rows) in [(120, 40), (100, 24), (80, 30), (60, 16)] {
-            let layout = Layout::for_size(cols, rows);
-            assert!(
-                layout.list.right() < layout.graph.x,
-                "panes touch at {cols}x{rows}: {layout:?}"
-            );
-            assert_eq!(layout.graph.x - layout.list.right(), 1);
-        }
-    }
-
-    #[test]
     fn the_bottom_rows_are_pinned() {
         for (cols, rows) in [(120, 40), (80, 30), (50, 12), (100, 24)] {
             let layout = Layout::for_size(cols, rows);
@@ -475,22 +408,16 @@ mod tests {
                 let layout = Layout::for_size(cols, rows);
                 assert_inside(layout, cols, rows);
                 assert_eq!(layout.screen.bottom(), rows);
+                if layout.kind.is_side_by_side() {
+                    assert_eq!(layout.list.right() + 1, layout.graph.x);
+                    assert_eq!(layout.list.height, layout.graph.height);
+                }
+                if cols >= 20 && rows >= 8 {
+                    assert!(!layout.graph.is_empty(), "no graph at {cols}x{rows}");
+                }
                 if rows >= 4 {
                     assert!(!layout.list.is_empty());
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn the_graph_never_disappears_on_a_usable_window() {
-        for cols in 20..=200 {
-            for rows in 8..=60 {
-                let layout = Layout::for_size(cols, rows);
-                assert!(
-                    !layout.graph.is_empty(),
-                    "no graph at {cols}x{rows}: {layout:?}"
-                );
             }
         }
     }

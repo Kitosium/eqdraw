@@ -16,9 +16,7 @@ pub use windows::SystemBackend;
 /// a terminal size in cells, plus pixel metrics when the terminal reports them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
-    /// columns.
     pub cols: u16,
-    /// rows.
     pub rows: u16,
     /// width of one cell in pixels, or `0` when unknown.
     pub cell_width_px: u16,
@@ -35,7 +33,6 @@ impl Size {
         cell_height_px: 0,
     };
 
-    /// creates a size, clamping degenerate values to one cell.
     #[must_use]
     pub const fn new(cols: u16, rows: u16) -> Self {
         Self {
@@ -56,16 +53,12 @@ impl Size {
         self
     }
 
-    /// returns `true` when the size is large enough to lay out the UI.
     #[must_use]
     pub const fn is_usable(self) -> bool {
         self.cols >= 20 && self.rows >= 8
     }
 
-    /// height/width ratio of one cell.
-    ///
-    /// falls back to `2.0`, the usual terminal font ratio, when the terminal
-    /// does not report pixel dimensions.
+    /// defaults to a 2:1 cell aspect ratio without pixel metrics.
     #[must_use]
     pub fn cell_aspect(self) -> f64 {
         if self.cell_width_px == 0 || self.cell_height_px == 0 {
@@ -82,54 +75,33 @@ impl Default for Size {
     }
 }
 
-/// result of a read with a timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read {
-    /// bytes were read.
     Data(usize),
-    /// the timeout expired with no input.
     Timeout,
-    /// the input stream reached end of file.
     Eof,
 }
 
-/// the terminal access a front end needs.
-///
-/// implementations live in [`unix`] and [`windows`]; tests can substitute a
-/// scripted backend because the trait has no OS types in its signatures.
 pub trait Backend {
-    /// returns `true` when the output stream is a terminal.
     fn is_tty(&self) -> bool;
 
-    /// returns the current size, or [`Size::FALLBACK`].
     fn size(&self) -> Size;
 
-    /// switches the terminal to raw mode. A no-op when input is not a TTY.
     fn enter_raw(&mut self) -> io::Result<()>;
 
-    /// restores the mode saved by [`Backend::enter_raw`].
     fn leave_raw(&mut self) -> io::Result<()>;
 
-    /// writes every byte, buffered by the caller.
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()>;
 
-    /// flushes buffered output.
     fn flush(&mut self) -> io::Result<()>;
 
-    /// waits up to `timeout` for input, then reads once.
-    ///
-    /// `None` blocks indefinitely.
     fn read(&mut self, buf: &mut [u8], timeout: Option<Duration>) -> io::Result<Read>;
 }
 
 const PANIC_RESTORE: &[u8] =
     b"\x1b[0m\x1b[?1006l\x1b[?1002l\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[?1049l";
 
-/// best-effort terminal restoration for a panic hook.
-///
-/// issues no allocation and never panics. If the mode lock is poisoned or
-/// held, the ANSI portion is still written; the terminal is then usable with
-/// echo re-enabled by the shell.
+/// restores ansi modes even if the terminal mode lock is unavailable.
 pub fn panic_restore() {
     use std::io::Write as _;
     let mut stdout = io::stdout();

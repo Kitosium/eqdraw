@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use eqdraw_core::eval::Frame;
-use eqdraw_core::model::{AngleMode, Document, ExprId, Expression, ExpressionKind};
+use eqdraw_core::model::{
+    AngleMode, Coordinates, Document, ExprId, Expression, ExpressionKind, GridMode,
+};
 use eqdraw_core::plot::raster::{DotBuffer, DotLayer};
 use eqdraw_core::plot::scene::{Glyph, Grid, Ink};
 use eqdraw_core::plot::{Contours, GridOptions, Scene, sample_explicit};
@@ -15,7 +17,10 @@ pub(super) struct GeometryKey {
     cell_aspect: Option<f64>,
     viewport: [u64; 4],
     angle: AngleMode,
-    flags: [bool; 4],
+    coordinates: Coordinates,
+    grid: GridMode,
+    axes: bool,
+    labels: bool,
 }
 
 impl GeometryKey {
@@ -27,12 +32,10 @@ impl GeometryKey {
             cell_aspect,
             viewport: [vp.x_min, vp.x_max, vp.y_min, vp.y_max].map(f64::to_bits),
             angle: settings.angle,
-            flags: [
-                settings.minor_grid,
-                settings.grid,
-                settings.axes,
-                settings.labels,
-            ],
+            coordinates: settings.coordinates,
+            grid: settings.grid,
+            axes: settings.axes,
+            labels: settings.labels,
         }
     }
 }
@@ -111,12 +114,11 @@ impl CachedScene {
         } else {
             Scene::new_unfitted(document.viewport, width, height)?
         };
-        let [minor, major, axes, labels] = key.flags;
         let grid = scene.draw_base(&GridOptions {
-            minor,
-            major,
-            axes,
-            labels,
+            coordinates: key.coordinates,
+            mode: key.grid,
+            axes: key.axes,
+            labels: key.labels,
             min_gap: if width < 60 { 10.0 } else { 8.0 },
         });
         let mut info = GraphInfo {
@@ -133,12 +135,16 @@ impl CachedScene {
             .collect();
         let mut curves = Vec::new();
         for (index, expression) in document.expressions.iter().enumerate() {
-            if !expression.visible || !expression.kind.is_plottable() {
+            if !expression.visible
+                || !expression.kind.is_plottable()
+                || expression.coordinate_error(key.coordinates).is_some()
+            {
                 continue;
             }
             if !matches!(
                 expression.kind,
                 ExpressionKind::Explicit
+                    | ExpressionKind::Polar { .. }
                     | ExpressionKind::Inequality { .. }
                     | ExpressionKind::Definition { .. }
                     | ExpressionKind::Implicit
@@ -159,10 +165,12 @@ impl CachedScene {
                     Some((*slot, id, initial))
                 })
                 .collect();
+            let mut frame = compiled.frame();
+            frame.angle = key.angle;
             curves.push(Curve {
                 index,
                 series: u8::try_from(index).ok()?,
-                frame: compiled.frame(),
+                frame,
                 bindings,
                 dots: DotLayer::default(),
                 marker: None,
@@ -262,15 +270,29 @@ impl CachedScene {
                 } else {
                     false
                 }
+            } else if let ExpressionKind::Polar {
+                theta_min,
+                theta_max,
+            } = document.expressions[curve.index].kind
+            {
+                eqdraw_core::plot::sample_polar(
+                    compiled,
+                    &mut curve.frame,
+                    theta_min..=theta_max,
+                    projection,
+                    curve.series,
+                    dots,
+                )
             } else if compiled.y_slot.is_some() {
                 self.contours
                     .sample(compiled, &mut curve.frame, projection, curve.series, dots)
                     .segments
                     > 0
-            } else if let Some(value) = compiled.constant {
+            } else if compiled.constant.is_some() {
+                let value = eqdraw_core::eval(&compiled.ast, &curve.frame);
                 let (_, y) = projection.to_dot_f(0.0, value);
                 dots.line(0.0, y, f64::from(projection.dots_w - 1), y, curve.series);
-                true
+                value.is_finite()
             } else {
                 sample_explicit(
                     &compiled.ast,
@@ -314,7 +336,7 @@ impl CachedScene {
                     continue;
                 }
                 let ink = Ink::Series(curve.series);
-                if self.key.flags[3]
+                if self.key.labels
                     && let Some(name) = expr.point_name()
                 {
                     let width = i32::try_from(name.chars().count()).unwrap_or(i32::MAX);
@@ -325,12 +347,12 @@ impl CachedScene {
                     };
                     if start >= 0
                         && (start..start + width)
-                            .all(|x| grid.get(x, row).is_some_and(|g| g.ch != '●'))
+                            .all(|x| grid.get(x, row).is_some_and(|g| g.ch != '•'))
                     {
                         grid.put_text(start, row, name, ink);
                     }
                 }
-                grid.put(col, row, Glyph::new('●', ink));
+                grid.put(col, row, Glyph::new('•', ink));
             }
         }
         changed

@@ -1,47 +1,28 @@
-//! terminal escape sequences
-
 use core::fmt::Write as _;
 
 use crate::cell::{Attrs, Cell, Style};
 use crate::color::{Color, ColorDepth};
 
-/// SGR reset.
 pub const RESET: &str = "\x1b[0m";
-/// erase the screen.
 pub const CLEAR: &str = "\x1b[2J";
-/// move the cursor to the top-left cell.
 pub const HOME: &str = "\x1b[H";
-/// hide the cursor.
 pub const CURSOR_HIDE: &str = "\x1b[?25l";
-/// show the cursor.
 pub const CURSOR_SHOW: &str = "\x1b[?25h";
-/// enter the alternate screen buffer.
 pub const ALT_SCREEN_ENTER: &str = "\x1b[?1049h";
-/// leave the alternate screen buffer.
 pub const ALT_SCREEN_LEAVE: &str = "\x1b[?1049l";
-/// enable bracketed paste.
 pub const PASTE_ON: &str = "\x1b[?2004h";
-/// disable bracketed paste.
 pub const PASTE_OFF: &str = "\x1b[?2004l";
-/// enable button-event and SGR mouse reporting.
 pub const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
-/// disable mouse reporting.
 pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
-/// enable focus reporting.
 pub const FOCUS_ON: &str = "\x1b[?1004h";
-/// disable focus reporting.
 pub const FOCUS_OFF: &str = "\x1b[?1004l";
-/// begin a synchronised update.
 pub const SYNC_BEGIN: &str = "\x1b[?2026h";
-/// end a synchronised update.
 pub const SYNC_END: &str = "\x1b[?2026l";
 
-/// appends a cursor-position sequence for a zero-based cell.
 pub fn push_cursor(out: &mut String, x: u16, y: u16) {
     let _ = write!(out, "\x1b[{};{}H", u32::from(y) + 1, u32::from(x) + 1);
 }
 
-/// builds the sequence that puts the terminal into interactive mode.
 #[must_use]
 pub fn setup(caps: &crate::caps::Caps) -> String {
     let mut out = String::with_capacity(64);
@@ -61,7 +42,6 @@ pub fn setup(caps: &crate::caps::Caps) -> String {
     out
 }
 
-/// builds the sequence that restores the terminal.
 #[must_use]
 pub fn teardown(caps: &crate::caps::Caps) -> String {
     let mut out = String::with_capacity(64);
@@ -82,7 +62,6 @@ pub fn teardown(caps: &crate::caps::Caps) -> String {
     out
 }
 
-/// appends the SGR sequence for a style at `depth`.
 pub fn push_style(out: &mut String, style: Style, depth: ColorDepth) {
     out.push_str("\x1b[0");
     if style.attrs.contains(Attrs::BOLD) {
@@ -108,7 +87,6 @@ pub fn push_style(out: &mut String, style: Style, depth: ColorDepth) {
     out.push('m');
 }
 
-/// appends the SGR sequence for a cell at `depth`.
 pub fn push_cell(out: &mut String, cell: &Cell, depth: ColorDepth) {
     push_style(
         out,
